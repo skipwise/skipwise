@@ -20,9 +20,9 @@
   },
   "devDependencies": {
     "@types/node": "20.19.43",
-    "knip": "6.48.0",
-    "oxfmt": "0.80.0",
-    "oxlint": "1.95.0",
+    "knip": "6.53.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
     "typescript": "5.9.3"
   }
 }
