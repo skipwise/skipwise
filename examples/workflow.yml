@@ -1,0 +1,60 @@
+# Copy to .github/workflows/ci.yml and put .skipwise.json in the repo root.
+name: CI
+
+on:
+  pull_request:
+    # ready_for_review starts the final run when a draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  merge_group:
+
+jobs:
+  # 1. Skipwise decides: one output per check, "true" (run) or "false" (skip).
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.skipwise.outputs.build }}
+      test: ${{ steps.skipwise.outputs.test }}
+      style: ${{ steps.skipwise.outputs.style }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: skipwise
+        uses: skipwise/skipwise@v1
+
+  # 2. Each check job runs unless Skipwise said "false". If Skipwise could not
+  #    answer, the output is empty and the job runs.
+  build:
+    needs: plan
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.build != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "your build here"
+
+  test:
+    needs: [plan, build]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.test != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "your tests here"
+
+  style:
+    needs: plan
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.style != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: echo "your linter here"
+
+  # 3. The gate: red if any job that ran failed or was cancelled, green
+  #    otherwise. Make this the one required check if your plan allows it.
+  gate:
+    needs: [plan, build, test, style]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
+      - run: echo "Every check that had to run passed."

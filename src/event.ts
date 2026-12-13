@@ -1,0 +1,104 @@
+import { isRecord } from "./config.ts"
+
+// Commits to fetch and compare: base..head is the change, and the head
+// commit's message carries the agent's hint.
+export type Range = {
+  fetch: string[]
+  depth: number
+  base: string
+  head: string
+  hintCommit: string
+}
+
+export type Stage =
+  | { stage: "final"; why: string }
+  | { stage: "quick"; why: string; range: Range }
+
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+const NO_COMMIT = /^0+$/
+
+function final(why: string): Stage {
+  return { stage: "final", why }
+}
+
+function sha(value: unknown): string | undefined {
+  return typeof value === "string" && SHA.test(value) ? value : undefined
+}
+
+// The pull_request run checks out GitHub's merge commit: its first parent is
+// the base branch, so merge^1..merge is exactly what the PR would change.
+function pullRequest(event: Record<string, unknown>, merge: string): Stage {
+  const pr = isRecord(event.pull_request) ? event.pull_request : {}
+  if (pr.draft !== true) return final("pull request is ready for review")
+  const head = sha(isRecord(pr.head) ? pr.head.sha : undefined)
+  const commit = sha(merge)
+  if (head === undefined || commit === undefined) {
+    return final("pull request commits could not be read")
+  }
+  return {
+    stage: "quick",
+    why: "draft pull request",
+    range: {
+      fetch: [commit],
+      depth: 2,
+      base: `${commit}^1`,
+      head: commit,
+      hintCommit: head,
+    },
+  }
+}
+
+function push(event: Record<string, unknown>): Stage {
+  const { ref } = event
+  const repo = isRecord(event.repository) ? event.repository : {}
+  if (typeof ref !== "string" || !ref.startsWith("refs/heads/")) {
+    return final("push is not to a branch")
+  }
+  if (ref === `refs/heads/${String(repo.default_branch)}`) {
+    return final("push to the default branch")
+  }
+  if (typeof event.before === "string" && NO_COMMIT.test(event.before)) {
+    return final("new branch, nothing to compare with")
+  }
+  const before = sha(event.before)
+  const after = sha(event.after)
+  if (before === undefined || after === undefined || event.deleted === true) {
+    return final("push commits could not be read")
+  }
+  return {
+    stage: "quick",
+    why: "push to a branch",
+    range: {
+      fetch: [before, after],
+      depth: 1,
+      base: before,
+      head: after,
+      hintCommit: after,
+    },
+  }
+}
+
+// Only a draft pull request or a push to a side branch is quick; anything
+// else, including events Skipwise does not know, runs every check.
+export function pickStage(
+  name: string,
+  event: unknown,
+  mergeSha: string
+): Stage {
+  const body = isRecord(event) ? event : {}
+  if (name === "pull_request") return pullRequest(body, mergeSha)
+  if (name === "push") return push(body)
+  if (name === "merge_group") return final("merge queue")
+  return final(`event "${name}" runs every check`)
+}
+
+// The last "Skipwise-Run: style,types" line in the commit message.
+export function parseHint(message: string): string[] | undefined {
+  const line = message.split("\n").findLast((l) => /^skipwise-run:/i.test(l))
+  if (line === undefined) return undefined
+  return line
+    .slice(line.indexOf(":") + 1)
+    .split(",")
+    .map((n) => n.trim())
+    .filter((n) => n !== "")
+}

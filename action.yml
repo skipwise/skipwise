@@ -1,0 +1,10 @@
+name: Skipwise
+description: Decide which CI checks a change needs; unsure means run everything.
+author: skipwise
+branding:
+  icon: fast-forward
+  color: green
+runs:
+  # Node 24 runs the TypeScript files directly, so there is no build step.
+  using: node24
+  main: src/action.ts

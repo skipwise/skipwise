@@ -1,0 +1,101 @@
+import { appendFileSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
+import { CONFIG_FILE, parseConfig } from "./config.ts"
+import { parseHint, pickStage } from "./event.ts"
+import { readChanges } from "./git.ts"
+import { type Plan, plan, runAll } from "./planner.ts"
+
+const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
+
+type Env = Record<string, string | undefined>
+
+export type ActionResult = { why: string; plan: Plan }
+
+function readJson(path: string): unknown {
+  return JSON.parse(readFileSync(path, "utf8"))
+}
+
+function planRun(config: unknown, env: Env, cwd: string): ActionResult {
+  const event = readJson(env.GITHUB_EVENT_PATH ?? "")
+  const stage = pickStage(
+    env.GITHUB_EVENT_NAME ?? "",
+    event,
+    env.GITHUB_SHA ?? ""
+  )
+  const changes =
+    stage.stage === "quick" ? readChanges(stage.range, cwd) : undefined
+  return {
+    why: stage.why,
+    plan: plan({
+      config,
+      stage: stage.stage,
+      changedFiles: changes?.files,
+      hint: changes && parseHint(changes.message),
+    }),
+  }
+}
+
+// Every failure runs every check: unknown names leave the outputs empty, and
+// the workflow treats an empty output as "run".
+export function decideRun(env: Env, cwd: string): ActionResult {
+  let config: unknown
+  try {
+    config = readJson(join(cwd, CONFIG_FILE))
+  } catch (error) {
+    const reason = `${CONFIG_FILE} could not be read: ${String(error)}`
+    return { why: reason, plan: runAll([], reason) }
+  }
+  try {
+    return planRun(config, env, cwd)
+  } catch (error) {
+    const parsed = parseConfig(config)
+    const names = parsed.ok ? parsed.checks.map((c) => c.name) : parsed.names
+    const reason = `skipwise error: ${String(error)}`
+    return { why: reason, plan: runAll(names, reason) }
+  }
+}
+
+function cell(text: string): string {
+  return text.replaceAll("|", "\\|").replaceAll(/[\r\n]/g, " ")
+}
+
+export function summary({ why, plan: result }: ActionResult): string {
+  const lines = [`### Skipwise: ${cell(why)}`, ""]
+  if (result.runAll && result.reason !== why) {
+    lines.push(`Every check runs: ${cell(result.reason ?? "")}`, "")
+  }
+  if (result.checks.length === 0) {
+    lines.push("No checks were read, so every job runs.")
+    return `${lines.join("\n")}\n`
+  }
+  lines.push("| Check | Decision | Reason |", "| --- | --- | --- |")
+  for (const c of result.checks) {
+    const decision = c.run ? "run" : "skip"
+    lines.push(`| ${cell(c.name)} | ${decision} | ${cell(c.reason)} |`)
+  }
+  return `${lines.join("\n")}\n`
+}
+
+function main(): void {
+  const env = process.env
+  const result = decideRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
+  // A name GitHub cannot take as an output is left out, so its job runs.
+  const outputs = result.plan.checks
+    .filter((c) => OUTPUT_NAME.test(c.name))
+    .map((c) => `${c.name}=${c.run}\n`)
+  const text = summary(result)
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs.join(""))
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
+  console.log(text)
+}
+
+if (process.argv[1] === import.meta.filename) {
+  try {
+    main()
+  } catch (error) {
+    console.log(
+      `::warning::Skipwise failed, so every check runs: ${String(error)}`
+    )
+  }
+}

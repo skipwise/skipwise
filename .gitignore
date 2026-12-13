@@ -1,0 +1,11 @@
+/node_modules
+/coverage
+.DS_Store
+*.pem
+*.key
+.env*
+*.tsbuildinfo
+
+# Private notes and settings, kept off the public repo (.claude/CLAUDE.md)
+CLAUDE.local.md
+.claude/settings.local.json

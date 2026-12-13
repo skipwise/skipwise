@@ -1,0 +1,56 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    # One run a week; each group below is one PR, so CI re-runs once per
+    # group instead of once per package.
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: UTC
+    # Only propose versions that have been public for 7+ days — hijacked
+    # releases are almost always detected and pulled within hours.
+    cooldown:
+      default-days: 7
+    labels: [deps]
+    # A package joins the first group it matches: major bumps get their own
+    # PR so a risky jump doesn't hold up the minor/patch one.
+    # Security updates don't wait for the schedule; they come as one PR.
+    groups:
+      majors:
+        patterns: ["*"]
+        update-types: ["major"]
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    # Major versions of the toolchain need a hand-made upgrade (new lint
+    # rules, compiler changes); @types/node follows the Node major we run.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: eslint
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: UTC
+    cooldown:
+      default-days: 7
+    labels: [deps]
+    groups:
+      majors:
+        patterns: ["*"]
+        update-types: ["major"]
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

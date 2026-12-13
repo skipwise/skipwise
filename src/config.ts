@@ -1,0 +1,70 @@
+export const CONFIG_FILE = ".skipwise.json"
+
+export type Check = {
+  name: string
+  paths: string[]
+  always: boolean
+  needs: string[]
+}
+
+export type ConfigResult =
+  | { ok: true; checks: Check[] }
+  | { ok: false; reason: string; names: string[] }
+
+const CHECK_KEYS = new Set(["paths", "always", "needs"])
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isNameList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((v) => typeof v === "string" && v !== "")
+  )
+}
+
+function parseCheck(name: string, raw: unknown): Check | string {
+  if (!isRecord(raw)) return `check "${name}" is not an object`
+  const extra = Object.keys(raw).find((key) => !CHECK_KEYS.has(key))
+  if (extra !== undefined) return `check "${name}" has unknown key "${extra}"`
+  const { paths = [], always = false, needs = [] } = raw
+  if (!isNameList(paths)) {
+    return `check "${name}" paths must be a list of file patterns`
+  }
+  if (typeof always !== "boolean") {
+    return `check "${name}" always must be true or false`
+  }
+  if (paths.length === 0 && !always) {
+    return `check "${name}" needs paths or always: true`
+  }
+  if (!isNameList(needs)) {
+    return `check "${name}" needs must be a list of check names`
+  }
+  return { name, paths, always, needs }
+}
+
+export function parseConfig(raw: unknown): ConfigResult {
+  const checksRaw = isRecord(raw) ? raw.checks : undefined
+  const names = isRecord(checksRaw) ? Object.keys(checksRaw) : []
+  if (!isRecord(checksRaw) || names.length === 0) {
+    return { ok: false, reason: `${CONFIG_FILE} has no checks`, names }
+  }
+  const checks: Check[] = []
+  for (const name of names) {
+    const check = parseCheck(name, checksRaw[name])
+    if (typeof check === "string") return { ok: false, reason: check, names }
+    checks.push(check)
+  }
+  for (const check of checks) {
+    const unknown = check.needs.find((n) => !names.includes(n))
+    if (unknown !== undefined) {
+      return {
+        ok: false,
+        reason: `check "${check.name}" needs unknown check "${unknown}"`,
+        names,
+      }
+    }
+  }
+  return { ok: true, checks }
+}

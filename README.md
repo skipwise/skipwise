@@ -1,0 +1,187 @@
+# Skipwise
+
+Run only the CI checks a change needs, with a safe gate before merge.
+
+An agent pushes a small change and says which checks it wants. Skipwise
+runs just those, so the agent hears back in a minute or two. When the pull
+request is ready, everything runs on the final commit, and the one required
+check (the gate) turns green only after that. Nothing skipped reaches `main`
+untested.
+
+Status: early (v1).
+
+## Setup in 3 steps
+
+1. **Add `.skipwise.json`** to your repo root, listing your checks and the
+   files each one cares about ([example](examples/.skipwise.json)).
+2. **Add a `plan` job** to your workflow that runs `skipwise/skipwise@v1`
+   after `actions/checkout`. It sets one output per check, `true` or `false`.
+   Each check job runs with
+   `if: ${{ !cancelled() && !failure() && needs.plan.outputs.<check> != 'false' }}`.
+3. **Add a `gate` job** with `needs:` on every job and `if: always()`. It
+   turns red if any job that ran failed or was cancelled, green otherwise.
+   Make it the one required check if your GitHub plan allows it.
+
+[`examples/workflow.yml`](examples/workflow.yml) is the whole setup, ready
+to copy. No server, no token, no GitHub App.
+
+## Tell your agents
+
+Paste this into your `CLAUDE.md`, `AGENTS.md` or Cursor rules (also in
+[`examples/AGENTS.md`](examples/AGENTS.md)), with your own check names:
+
+````markdown
+## CI with Skipwise
+
+- Open your pull request as a **draft** while you work. Draft runs are quick:
+  only the checks your change needs run.
+- End your latest commit message with a `Skipwise-Run:` line naming every
+  check from `.skipwise.json` the whole pull request needs on its quick run
+  (only the latest commit's line counts), for example:
+
+  ```text
+  fix the retry delay in the upload handler
+
+  Skipwise-Run: test,lint
+  ```
+
+- Mark the pull request ready when you are done. Every check then runs on
+  the final commit, and the `gate` check must be green before merging.
+````
+
+## Config
+
+Put `.skipwise.json` in the repo root. It lists your checks and the files
+each one cares about:
+
+```json
+{
+  "checks": {
+    "style": { "paths": ["src/**/*.ts", "*.md"] },
+    "types": { "paths": ["src/**/*.ts"] },
+    "security": { "always": true },
+    "test": { "paths": ["src/**"], "needs": ["types"] }
+  }
+}
+```
+
+- `paths`: file patterns (globs). A check runs when a changed file matches one.
+  `*` and `**` also match names starting with a dot.
+- `always: true`: the check runs on every push.
+- `needs` (optional): checks this one depends on. When a check runs, every
+  check it needs runs too, and theirs in turn. Order the jobs yourself with
+  `needs:` in the workflow; Skipwise only decides run or skip.
+- Every check needs `paths`, `always: true`, or both. Any other key, or a
+  config Skipwise cannot read, makes every check run.
+
+## The action
+
+`action.yml` runs inside your CI on the runner's own Node 24, with no build
+step and no token.
+
+1. **Stage.** `quick` for a draft pull request or a push to a branch other
+   than the default one. `final` (every check runs) for everything else: a
+   pull request that is not a draft, `ready_for_review`, a push to the
+   default branch, `merge_group`, and any other event. So the gate on a pull
+   request that can be merged always comes from a full run. Agents get quick
+   runs by opening pull requests as drafts.
+2. **Changed files.** `git diff` of the pull request's merge commit against
+   its base, or the push's before and after. It fetches only the commits it
+   needs, with the credentials `actions/checkout` left behind.
+3. **Hint.** The last `Skipwise-Run: style,types` line in the head commit
+   message.
+4. **Answer.** One output per check (`true` or `false`), and a table in the
+   job summary with every check, run or skip, and the reason.
+
+A first push of a new branch, a force push it cannot compare, a missing
+config or any error: every check runs.
+
+Two things to keep in your workflow:
+
+- **Limit `push` to the default branch**, as the example does. A push run on
+  a side branch is quick, and its `gate` would sit on the same commit as the
+  pull request's final `gate`.
+- **Don't re-run an old draft run to pass the gate.** A re-run reads the
+  event as it was, so it is still quick. Push a commit, or mark the pull
+  request ready, for a final run.
+
+## Planning a run
+
+The planner takes four inputs:
+
+1. **config**: the `.skipwise.json` contents.
+2. **changedFiles**: the file paths changed in the push or pull request.
+3. **hint** (optional): the checks the agent asks for, e.g. `["style", "types"]`.
+   The action reads it from a `Skipwise-Run: style,types` line in the commit message.
+4. **stage**: `quick` (an ordinary push to a pull request) or `final` (ready
+   for review or entering the merge queue).
+
+It answers `run` or `skip` for every check, with a reason.
+
+### Endpoint
+
+`POST /plan` with a JSON body:
+
+```json
+{
+  "config": { "checks": { "docs": { "paths": ["docs/**"] } } },
+  "changedFiles": ["docs/intro.md"],
+  "hint": ["docs"],
+  "stage": "quick"
+}
+```
+
+Answer (always status 200):
+
+```json
+{
+  "runAll": false,
+  "checks": [{ "name": "docs", "run": true, "reason": "docs/intro.md changed" }]
+}
+```
+
+When everything runs, `runAll` is `true` and `reason` says why. If the body
+cannot be read, `checks` is empty: run every check you have.
+
+### Safety rules
+
+1. **Unsure means run.** Bad or missing config, an unknown check name in the
+   hint, a bad request, or any error: every check runs.
+2. **The final stage runs everything**, so nothing skipped reaches `main`.
+3. **Changing the rules runs everything**: any file under
+   `.github/workflows/` or `.github/actions/`, or `.skipwise.json` itself.
+4. **The hint can only narrow a quick run**, among checks whose files changed.
+   It never turns off an `always` check and does nothing in `final`.
+5. **Every skip has a written reason.**
+
+A change that touches no check's files (for example only `README.md`) skips
+those checks in `quick`; the final stage still runs them all.
+
+## Commands
+
+| Command          | What it does                                                     |
+| ---------------- | ---------------------------------------------------------------- |
+| `npm run dev`    | The planner on port 3300 (`PORT=` to change), restarts on change |
+| `npm run ci`     | Type check, lint, unused-code check, format check, tests         |
+| `npm run format` | Fix formatting                                                   |
+| `npm test`       | Tests only                                                       |
+
+Node 22.18+ runs the TypeScript files directly; there is no build step.
+
+## Folders
+
+| Path             | What                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `src/`           | The planner (`config.ts`, `planner.ts`, `server.ts`) and the action (`action.ts`, `event.ts`, `git.ts`) |
+| `action.yml`     | The GitHub Action                                                                                       |
+| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                         |
+| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)      |
+| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                              |
+| `.skipwise.json` | This repo's own checks                                                                                  |
+
+## License
+
+[Functional Source License 1.1, MIT Future License](LICENSE.md)
+(FSL-1.1-MIT). Use, change and run Skipwise freely, at any company size; the
+one thing it does not allow is offering it, or something built from it, as a
+competing product. Each release becomes MIT two years after it ships.

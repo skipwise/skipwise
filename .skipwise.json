@@ -1,0 +1,33 @@
+{
+  "checks": {
+    "deps": {
+      "paths": [
+        "package.json",
+        "package-lock.json",
+        ".npmrc",
+        "scripts/release-age.mjs",
+        "scripts/audit.mjs"
+      ]
+    },
+    "typecheck": {
+      "paths": ["**/*.ts", "tsconfig.json", "package*.json"],
+      "needs": ["deps"]
+    },
+    "lint": {
+      "paths": ["**/*.ts", "**/*.mjs", ".oxlintrc.json", "package*.json"],
+      "needs": ["deps"]
+    },
+    "knip": {
+      "paths": ["**/*.ts", "**/*.mjs", "tsconfig.json", "package*.json"],
+      "needs": ["deps"]
+    },
+    "format": {
+      "paths": ["**/*.ts", "**/*.mjs", "**/*.md", "**/*.json", "**/*.yml"],
+      "needs": ["deps"]
+    },
+    "test": {
+      "paths": ["src/**", "scripts/**", "tsconfig.json", "package*.json"],
+      "needs": ["deps"]
+    }
+  }
+}
