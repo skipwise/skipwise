@@ -35,9 +35,11 @@ Paste this into your `CLAUDE.md`, `AGENTS.md` or Cursor rules (also in
 
 - Open your pull request as a **draft** while you work. Draft runs are quick:
   only the checks your change needs run.
-- End your latest commit message with a `Skipwise-Run:` line naming every
-  check from `.skipwise.json` the whole pull request needs on its quick run
-  (only the latest commit's line counts), for example:
+- End your latest commit message with a `Skipwise-Run:` line naming the
+  checks from `.skipwise.json` the whole pull request still needs on its
+  quick run (only the latest commit's line counts). Leave out any check you
+  already ran locally on what you changed; CI doesn't need to repeat it.
+  For example:
 
   ```text
   fix the retry delay in the upload handler
@@ -73,6 +75,26 @@ each one cares about:
   `needs:` in the workflow; Skipwise only decides run or skip.
 - Every check needs `paths`, `always: true`, or both. Any other key, or a
   config Skipwise cannot read, makes every check run.
+
+### Steps, not only jobs
+
+A check's output can switch a single step instead of a whole job. Give the
+step its own `if:`, and run the job when any of its checks is on:
+
+```yaml
+style:
+  needs: plan
+  if: needs.plan.outputs.format != 'false' || needs.plan.outputs.tests != 'false'
+  steps:
+    # ...checkout and install
+    - if: needs.plan.outputs.format != 'false'
+      run: npm run format:check
+    - if: ${{ !cancelled() && needs.plan.outputs.tests != 'false' }}
+      run: npm test
+```
+
+The job still starts and installs whenever one of its steps runs, so a
+check that should save the most time is best as its own job.
 
 ## The action
 
