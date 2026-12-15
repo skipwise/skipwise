@@ -15,17 +15,13 @@ function push(ref: string, before = A, after = B) {
   return { ref, before, after, repository: { default_branch: "main" } }
 }
 
-test("draft pull request is quick and diffs the merge commit", () => {
-  assert.deepEqual(pickStage("pull_request", pr(true), M), {
-    stage: "quick",
-    why: "draft pull request",
-    range: { fetch: [M], depth: 2, base: `${M}^1`, head: M, hintCommit: B },
-  })
-})
-
-test("a pull request that is not a draft is final", () => {
-  for (const draft of [false, undefined, "true"]) {
-    assert.equal(pickStage("pull_request", pr(draft), M).stage, "final")
+test("a pull request, draft or not, is quick and diffs the merge commit", () => {
+  for (const draft of [true, false, undefined]) {
+    assert.deepEqual(pickStage("pull_request", pr(draft), M), {
+      stage: "quick",
+      why: "pull request",
+      range: { fetch: [M], depth: 2, base: `${M}^1`, head: M, hintCommit: B },
+    })
   }
 })
 
@@ -56,7 +52,7 @@ test("fail open: unreadable events are final", () => {
   const cases: [string, unknown, string][] = [
     ["pull_request", null, M],
     ["pull_request", pr(true), "--upload-pack=x"],
-    ["pull_request", { pull_request: { draft: true } }, M],
+    ["pull_request", { pull_request: {} }, M],
     ["push", push("refs/heads/fix", "-x"), ""],
     ["push", { ...push("refs/heads/fix"), deleted: true }, ""],
     ["push", "nope", ""],

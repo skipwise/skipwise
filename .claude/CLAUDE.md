@@ -109,11 +109,12 @@ is needed. Never `npm audit fix --force`.
 - One job per branch; keep the main checkout on `main`.
 - **Commits:** imperative, lowercase start, no `Co-Authored-By`
   (e.g. `add path rules to the planner`).
-- **CI runs through Skipwise** (`.skipwise.json`): open the PR as a draft
-  while working, and end your latest commit message with a `Skipwise-Run:`
-  line naming every check the whole PR needs on the quick run (only the latest
-  commit's line counts; e.g. `Skipwise-Run: test,lint`).
-  Mark it ready when done; everything runs then and `gate` must be green.
+- **CI runs through Skipwise** (`.skipwise.json`): while working, end every
+  commit message with a `Skipwise-Run:` line naming the checks the whole PR
+  still needs on the quick run, leaving out checks already run locally (only
+  the latest commit's line counts; e.g. `Skipwise-Run: test,lint`).
+  When done, push one commit without the line (an empty commit is fine);
+  everything runs then and `gate` must be green before merging.
 - **PR:** one job per PR. Title = the main commit's style. Body follows
   `.github/pull_request_template.md`:
   - `## What` — one bullet per change with a **bold** lead-in; why; user

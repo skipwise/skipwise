@@ -2,11 +2,11 @@
 
 Run only the CI checks a change needs, with a safe gate before merge.
 
-An agent pushes a small change and says which checks it wants. Skipwise
-runs just those, so the agent hears back in a minute or two. When the pull
-request is ready, everything runs on the final commit, and the one required
-check (the gate) turns green only after that. Nothing skipped reaches `main`
-untested.
+An agent pushes a small change with a `Skipwise-Run:` line naming the
+checks it wants. Skipwise runs just those, so the agent hears back in a
+minute or two. When the agent is done, it pushes once without the line:
+everything runs on the final commit, and the one required check (the gate)
+turns green only after that. Nothing skipped reaches `main` untested.
 
 Status: early (v1).
 
@@ -19,7 +19,8 @@ Status: early (v1).
    Each check job runs with
    `if: ${{ !cancelled() && !failure() && needs.plan.outputs.<check> != 'false' }}`.
 3. **Add a `gate` job** with `needs:` on every job and `if: always()`. It
-   turns red if any job that ran failed or was cancelled, green otherwise.
+   turns red if any job that ran failed or was cancelled, or if the run was
+   quick (the plan job's `final` output is not `true`); green otherwise.
    Make it the one required check if your GitHub plan allows it.
 
 [`examples/workflow.yml`](examples/workflow.yml) is the whole setup, ready
@@ -33,13 +34,11 @@ Paste this into your `CLAUDE.md`, `AGENTS.md` or Cursor rules (also in
 ````markdown
 ## CI with Skipwise
 
-- Open your pull request as a **draft** while you work. Draft runs are quick:
-  only the checks your change needs run.
-- End your latest commit message with a `Skipwise-Run:` line naming the
-  checks from `.skipwise.json` the whole pull request still needs on its
-  quick run (only the latest commit's line counts). Leave out any check you
-  already ran locally on what you changed; CI doesn't need to repeat it.
-  For example:
+- While you work, end every commit message with a `Skipwise-Run:` line
+  naming the checks from `.skipwise.json` the whole pull request still needs
+  on its quick run (only the latest commit's line counts). Leave out any
+  check you already ran locally on what you changed; CI doesn't need to
+  repeat it. For example:
 
   ```text
   fix the retry delay in the upload handler
@@ -47,8 +46,10 @@ Paste this into your `CLAUDE.md`, `AGENTS.md` or Cursor rules (also in
   Skipwise-Run: test,lint
   ```
 
-- Mark the pull request ready when you are done. Every check then runs on
-  the final commit, and the `gate` check must be green before merging.
+- When you are done, push one commit without the line (an empty commit is
+  fine: `git commit --allow-empty -m "run every check"`). Every check then
+  runs on the final commit, and the `gate` check must be green before
+  merging. After a quick run the gate stays red.
 ````
 
 ## Config
@@ -75,6 +76,8 @@ each one cares about:
   `needs:` in the workflow; Skipwise only decides run or skip.
 - Every check needs `paths`, `always: true`, or both. Any other key, or a
   config Skipwise cannot read, makes every check run.
+- `final` is a reserved name: the action uses that output for the gate, so a
+  check called `final` makes the config invalid, and every check runs.
 
 ### Steps, not only jobs
 
@@ -101,19 +104,21 @@ check that should save the most time is best as its own job.
 `action.yml` runs inside your CI on the runner's own Node 24, with no build
 step and no token.
 
-1. **Stage.** `quick` for a draft pull request or a push to a branch other
-   than the default one. `final` (every check runs) for everything else: a
-   pull request that is not a draft, `ready_for_review`, a push to the
-   default branch, `merge_group`, and any other event. So the gate on a pull
-   request that can be merged always comes from a full run. Agents get quick
-   runs by opening pull requests as drafts.
+1. **Stage.** `quick` when the head commit message has a `Skipwise-Run:`
+   line and the run is for a pull request (draft or not) or a push to a
+   branch other than the default one. `final` (every check runs) for
+   everything else: no line, a push to the default branch, `merge_group`,
+   and any other event. Draft status does not matter.
 2. **Changed files.** `git diff` of the pull request's merge commit against
    its base, or the push's before and after. It fetches only the commits it
    needs, with the credentials `actions/checkout` left behind.
 3. **Hint.** The last `Skipwise-Run: style,types` line in the head commit
    message.
-4. **Answer.** One output per check (`true` or `false`), and a table in the
-   job summary with every check, run or skip, and the reason.
+4. **Answer.** One output per check (`true` or `false`), `final` (`true`
+   when every check runs because of the stage or an error, `false` after a
+   quick run), and a table in the job summary with every check, run or
+   skip, and the reason. The gate stays red unless `final` is `true`, so it
+   turns green only after a full run that passed.
 
 A first push of a new branch, a force push it cannot compare, a missing
 config or any error: every check runs.
@@ -121,11 +126,11 @@ config or any error: every check runs.
 Two things to keep in your workflow:
 
 - **Limit `push` to the default branch**, as the example does. A push run on
-  a side branch is quick, and its `gate` would sit on the same commit as the
-  pull request's final `gate`.
-- **Don't re-run an old draft run to pass the gate.** A re-run reads the
-  event as it was, so it is still quick. Push a commit, or mark the pull
-  request ready, for a final run.
+  a side branch can be quick, and its `gate` would sit on the same commit as
+  the pull request's `gate`.
+- **Re-running a quick run doesn't pass the gate.** The head commit's message
+  still has the line, so it is quick again. Push a commit without the line
+  for a final run.
 
 ## Planning a run
 
@@ -135,8 +140,8 @@ The planner takes four inputs:
 2. **changedFiles**: the file paths changed in the push or pull request.
 3. **hint** (optional): the checks the agent asks for, e.g. `["style", "types"]`.
    The action reads it from a `Skipwise-Run: style,types` line in the commit message.
-4. **stage**: `quick` (an ordinary push to a pull request) or `final` (ready
-   for review or entering the merge queue).
+4. **stage**: `quick` (a push whose head commit has a `Skipwise-Run:` line)
+   or `final` (no line, the default branch, or the merge queue).
 
 It answers `run` or `skip` for every check, with a reason.
 
