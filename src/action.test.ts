@@ -89,19 +89,33 @@ test("the commit line, not draft status, picks quick or final", () => {
 test("outputs end with final, and a check named final makes all run", () => {
   const repo = setup()
   const quick = decideRun(repo.env, repo.clone)
-  assert.equal(
-    outputs(quick),
-    "style=false\ndocs=true\nbuild=false\nfinal=false\n"
-  )
+  const lines = outputs(quick).split("\n")
+  assert.deepEqual(lines.slice(0, 3), [
+    "style=false",
+    "docs=true",
+    "build=false",
+  ])
+  assert.deepEqual(JSON.parse(lines[3]?.slice("plan=".length) ?? ""), {
+    stage: "quick",
+    hint: ["docs"],
+    checks: [
+      { name: "style", decision: "skip", reason: "not in the agent hint" },
+      { name: "docs", decision: "run", reason: "a.txt changed" },
+      { name: "build", decision: "skip", reason: "no matching files changed" },
+    ],
+  })
+  assert.deepEqual(lines.slice(4), ["final=false", ""])
   const config = { checks: { ...CONFIG.checks, final: { paths: ["*.txt"] } } }
   const { clone, env } = setup(config)
   const result = decideRun(env, clone)
   assert.equal(result.final, true)
   assert.match(result.why, /"final" is reserved/)
-  assert.equal(
-    outputs(result),
-    "style=true\ndocs=true\nbuild=true\nfinal=true\n"
+  const text = outputs(result)
+  assert.match(
+    text,
+    /^style=true\ndocs=true\nbuild=true\nplan=\{"stage":"final","hint":\[\],/
   )
+  assert.match(text, /\nfinal=true\n$/)
 })
 
 test("fail open: a missing config runs every job", () => {

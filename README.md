@@ -132,6 +132,43 @@ Two things to keep in your workflow:
   still has the line, so it is quick again. Push a commit without the line
   for a final run.
 
+The action also sets a `plan` output: the decisions as one line of JSON. A
+check called `plan` gets no output of its own, so its job always runs.
+
+## Dashboard (optional)
+
+The gate job can send each run to the Skipwise dashboard, to show which
+checks ran or skipped and the time saved. It is off unless you set a
+`project`; without one, nothing is sent.
+
+Pass the plan output through the plan job (`plan: ${{ steps.skipwise.outputs.plan }}`
+under its `outputs:`), then give the gate job these permissions and make
+this its first step, so it also reports red runs:
+
+```yaml
+gate:
+  permissions: { id-token: write, actions: read }
+  steps:
+    - uses: skipwise/skipwise@v1
+      with:
+        report: "true"
+        project: your-project-id
+        plan: ${{ needs.plan.outputs.plan }}
+    # ...the gate's own steps
+```
+
+- **What is sent:** the project id, the run's id, attempt, event, ref and
+  head commit SHA, the stage, the hint, and per check its decision, a fixed
+  reason (such as "files changed") and its job's result and start and end
+  times.
+- **What never is:** file names, code, commit messages or tokens. The job
+  times come from the GitHub API with the run's own token, which stays in
+  your CI; the dashboard checks a short-lived GitHub OIDC token instead.
+- **Job times** come from the job whose name is the check's name; a check
+  without one is sent without times.
+- **Never breaks CI:** any error, or no answer within 10 seconds, is a
+  warning and the step still passes.
+
 ## Planning a run
 
 The planner takes four inputs:
@@ -197,14 +234,14 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 
 ## Folders
 
-| Path             | What                                                                                                    |
-| ---------------- | ------------------------------------------------------------------------------------------------------- |
-| `src/`           | The planner (`config.ts`, `planner.ts`, `server.ts`) and the action (`action.ts`, `event.ts`, `git.ts`) |
-| `action.yml`     | The GitHub Action                                                                                       |
-| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                         |
-| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)      |
-| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                              |
-| `.skipwise.json` | This repo's own checks                                                                                  |
+| Path             | What                                                                                                                 |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `src/`           | The planner (`config.ts`, `planner.ts`, `server.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `report.ts`) |
+| `action.yml`     | The GitHub Action                                                                                                    |
+| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                      |
+| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                   |
+| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                           |
+| `.skipwise.json` | This repo's own checks                                                                                               |
 
 ## License
 
