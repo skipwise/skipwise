@@ -29,7 +29,6 @@ function sha(value: unknown): string | undefined {
 // the base branch, so merge^1..merge is exactly what the PR would change.
 function pullRequest(event: Record<string, unknown>, merge: string): Stage {
   const pr = isRecord(event.pull_request) ? event.pull_request : {}
-  if (pr.draft !== true) return final("pull request is ready for review")
   const head = sha(isRecord(pr.head) ? pr.head.sha : undefined)
   const commit = sha(merge)
   if (head === undefined || commit === undefined) {
@@ -37,7 +36,7 @@ function pullRequest(event: Record<string, unknown>, merge: string): Stage {
   }
   return {
     stage: "quick",
-    why: "draft pull request",
+    why: "pull request",
     range: {
       fetch: [commit],
       depth: 2,
@@ -78,7 +77,8 @@ function push(event: Record<string, unknown>): Stage {
   }
 }
 
-// Only a draft pull request or a push to a side branch is quick; anything
+// Only a pull request or a push to a side branch can be quick, and only when
+// the head commit has a Skipwise-Run line (the action checks that); anything
 // else, including events Skipwise does not know, runs every check.
 export function pickStage(
   name: string,

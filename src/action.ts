@@ -10,7 +10,9 @@ const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
 
 type Env = Record<string, string | undefined>
 
-export type ActionResult = { why: string; plan: Plan }
+// final: every check runs because of the stage or an error, so the gate may
+// turn green. A quick run is never final, even when every check ran.
+export type ActionResult = { why: string; final: boolean; plan: Plan }
 
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"))
@@ -25,14 +27,18 @@ function planRun(config: unknown, env: Env, cwd: string): ActionResult {
   )
   const changes =
     stage.stage === "quick" ? readChanges(stage.range, cwd) : undefined
+  const hint = changes && parseHint(changes.message)
+  if (changes === undefined || hint === undefined) {
+    const why =
+      changes === undefined
+        ? stage.why
+        : "no Skipwise-Run line in the head commit"
+    return { why, final: true, plan: plan({ config, stage: "final" }) }
+  }
   return {
-    why: stage.why,
-    plan: plan({
-      config,
-      stage: stage.stage,
-      changedFiles: changes?.files,
-      hint: changes && parseHint(changes.message),
-    }),
+    why: `${stage.why} with a Skipwise-Run line`,
+    final: false,
+    plan: plan({ config, stage: "quick", changedFiles: changes.files, hint }),
   }
 }
 
@@ -44,15 +50,19 @@ export function decideRun(env: Env, cwd: string): ActionResult {
     config = readJson(join(cwd, CONFIG_FILE))
   } catch (error) {
     const reason = `${CONFIG_FILE} could not be read: ${String(error)}`
-    return { why: reason, plan: runAll([], reason) }
+    return { why: reason, final: true, plan: runAll([], reason) }
+  }
+  const parsed = parseConfig(config)
+  if (!parsed.ok) {
+    const { reason, names } = parsed
+    return { why: reason, final: true, plan: runAll(names, reason) }
   }
   try {
     return planRun(config, env, cwd)
   } catch (error) {
-    const parsed = parseConfig(config)
-    const names = parsed.ok ? parsed.checks.map((c) => c.name) : parsed.names
+    const names = parsed.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
-    return { why: reason, plan: runAll(names, reason) }
+    return { why: reason, final: true, plan: runAll(names, reason) }
   }
 }
 
@@ -77,15 +87,20 @@ export function summary({ why, plan: result }: ActionResult): string {
   return `${lines.join("\n")}\n`
 }
 
+// A name GitHub cannot take as an output is left out, so its job runs. A
+// check named "final" only appears in an invalid config, where final is true.
+export function outputs({ final, plan: result }: ActionResult): string {
+  const lines = result.checks
+    .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "final")
+    .map((c) => `${c.name}=${c.run}\n`)
+  return `${lines.join("")}final=${final}\n`
+}
+
 function main(): void {
   const env = process.env
   const result = decideRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
-  // A name GitHub cannot take as an output is left out, so its job runs.
-  const outputs = result.plan.checks
-    .filter((c) => OUTPUT_NAME.test(c.name))
-    .map((c) => `${c.name}=${c.run}\n`)
   const text = summary(result)
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs.join(""))
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
 }
