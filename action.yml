@@ -5,9 +5,6 @@ inputs:
   report:
     description: '"true" in the gate job: send this run to the Skipwise dashboard instead of planning.'
     default: "false"
-  project:
-    description: Report mode. The dashboard project id; without it nothing is sent.
-    default: ""
   plan:
     description: Report mode. The plan job's plan output.
     default: ""
