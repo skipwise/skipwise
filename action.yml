@@ -1,6 +1,22 @@
 name: Skipwise
 description: Decide which CI checks a change needs; unsure means run everything.
 author: skipwise
+inputs:
+  report:
+    description: '"true" in the gate job: send this run to the Skipwise dashboard instead of planning.'
+    default: "false"
+  project:
+    description: Report mode. The dashboard project id; without it nothing is sent.
+    default: ""
+  plan:
+    description: Report mode. The plan job's plan output.
+    default: ""
+  endpoint:
+    description: Report mode. Where to send the run.
+    default: https://skipwise.dev
+  token:
+    description: Report mode. Reads this run's job timings; never sent anywhere.
+    default: ${{ github.token }}
 branding:
   icon: fast-forward
   color: green

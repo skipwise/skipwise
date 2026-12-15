@@ -5,14 +5,21 @@ import { CONFIG_FILE, parseConfig } from "./config.ts"
 import { parseHint, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
+import { report } from "./report.ts"
 
 const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
 
 type Env = Record<string, string | undefined>
 
 // final: every check runs because of the stage or an error, so the gate may
-// turn green. A quick run is never final, even when every check ran.
-export type ActionResult = { why: string; final: boolean; plan: Plan }
+// turn green. A quick run is never final, even when every check ran. hint is
+// the agent's Skipwise-Run list on a quick run.
+export type ActionResult = {
+  why: string
+  final: boolean
+  plan: Plan
+  hint?: string[]
+}
 
 function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"))
@@ -39,6 +46,7 @@ function planRun(config: unknown, env: Env, cwd: string): ActionResult {
     why: `${stage.why} with a Skipwise-Run line`,
     final: false,
     plan: plan({ config, stage: "quick", changedFiles: changes.files, hint }),
+    hint,
   }
 }
 
@@ -87,17 +95,36 @@ export function summary({ why, plan: result }: ActionResult): string {
   return `${lines.join("\n")}\n`
 }
 
-// A name GitHub cannot take as an output is left out, so its job runs. A
-// check named "final" only appears in an invalid config, where final is true.
-export function outputs({ final, plan: result }: ActionResult): string {
-  const lines = result.checks
-    .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "final")
-    .map((c) => `${c.name}=${c.run}\n`)
-  return `${lines.join("")}final=${final}\n`
+// The decisions as one line of JSON, for report mode in the gate job.
+function planJson({ final, plan: result, hint = [] }: ActionResult): string {
+  return JSON.stringify({
+    stage: final ? "final" : "quick",
+    hint,
+    checks: result.checks.map((c) => ({
+      name: c.name,
+      decision: c.run ? "run" : "skip",
+      reason: c.reason,
+    })),
+  })
 }
 
-function main(): void {
+// A name GitHub cannot take as an output is left out, so its job runs. A
+// check named "final" only appears in an invalid config, where final is true.
+export function outputs(result: ActionResult): string {
+  const lines = result.plan.checks
+    .filter(
+      (c) => OUTPUT_NAME.test(c.name) && c.name !== "final" && c.name !== "plan"
+    )
+    .map((c) => `${c.name}=${c.run}\n`)
+  return `${lines.join("")}plan=${planJson(result)}\nfinal=${result.final}\n`
+}
+
+async function main(): Promise<void> {
   const env = process.env
+  if (env.INPUT_REPORT === "true") {
+    console.log(await report(env))
+    return
+  }
   const result = decideRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
   const text = summary(result)
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
@@ -107,7 +134,7 @@ function main(): void {
 
 if (process.argv[1] === import.meta.filename) {
   try {
-    main()
+    await main()
   } catch (error) {
     console.log(
       `::warning::Skipwise failed, so every check runs: ${String(error)}`
