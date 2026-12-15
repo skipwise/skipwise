@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    # ready_for_review starts the final run when a draft is marked ready.
-    types: [opened, synchronize, reopened, ready_for_review]
   # Advisories are published against versions already in package-lock.json,
   # so a graph that was clean at merge time can go stale without a single
   # commit. Mondays 13:00 UTC.
@@ -35,12 +33,14 @@ jobs:
           exit 1
 
   # Skipwise from this repo (uses: ./), set up the way the README describes:
-  # one output per check in .skipwise.json, "true" (run) or "false" (skip).
+  # one output per check in .skipwise.json, "true" (run) or "false" (skip),
+  # and "final", "true" when every check runs.
   plan:
     if: github.event_name != 'schedule' && github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      final: ${{ steps.skipwise.outputs.final }}
       deps: ${{ steps.skipwise.outputs.deps }}
       typecheck: ${{ steps.skipwise.outputs.typecheck }}
       lint: ${{ steps.skipwise.outputs.lint }}
@@ -145,7 +145,7 @@ jobs:
       - run: npm test
 
   # The gate: red if any job that ran failed or was cancelled (the Dependabot
-  # guard included), green otherwise.
+  # guard included), or if the run was quick; green otherwise.
   gate:
     needs: [dependabot, plan, deps, typecheck, lint, knip, format, test]
     if: ${{ always() && github.event_name != 'schedule' }}
@@ -154,7 +154,13 @@ jobs:
     steps:
       - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
-      - run: echo "Every check that had to run passed."
+      # Green only after a full run: a quick run, or no answer from Skipwise,
+      # keeps the gate red.
+      - if: ${{ needs.plan.outputs.final != 'true' }}
+        run: |
+          echo "::error::No full run yet: push once without a Skipwise-Run line (or Skipwise gave no answer) before merge."
+          exit 1
+      - run: echo "Every check ran and passed."
 
   advisories:
     name: Weekly advisory sweep
