@@ -16,7 +16,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 // An origin with two commits, and a depth-1 clone like actions/checkout makes.
-export function shallowRepo(): {
+export function shallowRepo(message = "second\n\nSkipwise-Run: docs"): {
   clone: string
   first: string
   second: string
@@ -30,7 +30,7 @@ export function shallowRepo(): {
   writeFileSync(join(origin, "b.txt"), "b")
   writeFileSync(join(origin, "a.txt"), "a2")
   git(origin, "add", ".")
-  git(origin, "commit", "--quiet", "-m", "second\n\nSkipwise-Run: docs")
+  git(origin, "commit", "--quiet", "-m", message)
   const clone = join(root, "clone")
   git(root, "clone", "--quiet", "--depth=1", `file://${origin}`, clone)
   return {
