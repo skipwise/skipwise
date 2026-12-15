@@ -65,7 +65,6 @@ function env(base: string, extra: Record<string, string> = {}) {
   )
   return {
     INPUT_REPORT: "true",
-    INPUT_PROJECT: "proj_1",
     INPUT_PLAN: JSON.stringify(PLAN),
     INPUT_ENDPOINT: `${base}/`,
     INPUT_TOKEN: "gh-token",
@@ -100,7 +99,6 @@ test("report sends the plan with job timings, signed with the OIDC token", async
     assert.doesNotMatch(post, /gh-token|req-token|secret step|src\/a\.ts/)
     assert.deepEqual(JSON.parse(post), {
       version: 1,
-      project: "proj_1",
       runId: 123,
       runAttempt: 2,
       event: "pull_request",
@@ -123,17 +121,6 @@ test("report sends the plan with job timings, signed with the OIDC token", async
         { name: "e2e", decision: "skip", reason: "not in the agent hint" },
       ],
     })
-  } finally {
-    fake.close()
-  }
-})
-
-test("no project means no network call", async () => {
-  const fake = await fakeServer()
-  try {
-    const line = await report(env(fake.base, { INPUT_PROJECT: " " }))
-    assert.equal(line, "Skipwise: no project set, so nothing is reported")
-    assert.equal(fake.seen.length, 0)
   } finally {
     fake.close()
   }

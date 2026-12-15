@@ -155,7 +155,7 @@ function headSha(env: Env): string | undefined {
   return env.GITHUB_SHA
 }
 
-async function send(env: Env, project: string): Promise<string> {
+async function send(env: Env): Promise<string> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const plan = readPlan(env.INPUT_PLAN ?? "")
   const [jobs, token] = await Promise.all([
@@ -165,7 +165,6 @@ async function send(env: Env, project: string): Promise<string> {
   const checks = plan.checks.map((c) => ({ ...c, job: jobs.get(c.name) }))
   const body = {
     version: 1,
-    project,
     runId: Number(env.GITHUB_RUN_ID),
     runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
     event: env.GITHUB_EVENT_NAME,
@@ -193,10 +192,8 @@ async function send(env: Env, project: string): Promise<string> {
 
 // Report mode never fails or holds up the job: any error is a warning.
 export async function report(env: Env): Promise<string> {
-  const project = env.INPUT_PROJECT?.trim()
-  if (!project) return "Skipwise: no project set, so nothing is reported"
   try {
-    return await send(env, project)
+    return await send(env)
   } catch (error) {
     const text = String(error).replaceAll(/[\r\n]+/g, " ")
     return `::warning::Skipwise could not report this run: ${text}`
