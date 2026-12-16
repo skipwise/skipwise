@@ -148,7 +148,7 @@ async function send(env: Env): Promise<string> {
   ])
   const checks = plan.checks.map((c) => ({
     ...c,
-    job: checkJob(c.name, jobs, byOutput),
+    job: checkJob(c.name, c.decision === "run", jobs, byOutput),
   }))
   const body = {
     version: 1,

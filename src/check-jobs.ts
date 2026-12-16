@@ -11,14 +11,13 @@ export type ApiJob = {
 
 /**
  * A check's job as reported: its own job; its matrix jobs merged, with
- * `count` of them and runnerMs their summed run time; or, shared, the one job
- * that runs it as a step, named in `in` (its time is an upper bound for the
- * step).
+ * `count` of them and runnerMs their summed run time; or the one job that
+ * runs it as a step, named in `in` (its time is an upper bound for the step;
+ * a skipped step gets only the name).
  */
 export type CheckJob = Omit<ApiJob, "name"> & {
   runnerMs?: number
   count?: number
-  shared?: true
   in?: string
 }
 
@@ -52,9 +51,10 @@ export function apiJobs(body: unknown): ApiJob[] {
 
 const at = (v: unknown) => (typeof v === "string" ? Date.parse(v) : NaN)
 
-function pick(values: unknown[], last: boolean): unknown {
+// The earliest (or latest) of the times, or null when one is missing.
+function pick(values: unknown[], latest: boolean): unknown {
   if (values.some((v) => Number.isNaN(at(v)))) return null
-  return values.reduce((a, b) => (at(b) > at(a) === last ? b : a))
+  return values.reduce((a, b) => (at(b) > at(a) === latest ? b : a))
 }
 
 function merge(jobs: ApiJob[]): CheckJob {
@@ -64,23 +64,16 @@ function merge(jobs: ApiJob[]): CheckJob {
     return job
   }
   const results = jobs.map((j) => j.conclusion)
+  const times = (key: "createdAt" | "startedAt" | "completedAt") =>
+    jobs.map((j) => j[key])
   const ms = jobs.map((j) => at(j.completedAt) - at(j.startedAt))
   const merged: CheckJob = {
     conclusion: results.includes(null)
       ? null
       : (RESULTS.find((r) => results.includes(r)) ?? null),
-    createdAt: pick(
-      jobs.map((j) => j.createdAt),
-      false
-    ),
-    startedAt: pick(
-      jobs.map((j) => j.startedAt),
-      false
-    ),
-    completedAt: pick(
-      jobs.map((j) => j.completedAt),
-      true
-    ),
+    createdAt: pick(times("createdAt"), false),
+    startedAt: pick(times("startedAt"), false),
+    completedAt: pick(times("completedAt"), true),
     count: jobs.length,
   }
   if (ms.every((m) => m >= 0)) merged.runnerMs = ms.reduce((a, b) => a + b)
@@ -96,9 +89,10 @@ function jobsNamed(name: string, jobs: ApiJob[]): ApiJob[] {
   )
 }
 
-/** The job a check ran in, or undefined when none can be told. */
+/** The job a check ran (or, skipped, would run) in, or undefined when none can be told. */
 export function checkJob(
   check: string,
+  ran: boolean,
   jobs: ApiJob[],
   byOutput: Map<string, string[]> | undefined
 ): CheckJob | undefined {
@@ -107,8 +101,13 @@ export function checkJob(
   const owners = byOutput?.get(check) ?? []
   const [owner] = owners
   if (owner === undefined || owners.length > 1) return undefined
+  const none = {
+    conclusion: null,
+    createdAt: null,
+    startedAt: null,
+    completedAt: null,
+  }
+  if (!ran) return { ...none, in: owner }
   const shared = jobsNamed(owner, jobs)
-  return shared.length > 0
-    ? { ...merge(shared), shared: true, in: owner }
-    : undefined
+  return shared.length > 0 ? { ...merge(shared), in: owner } : undefined
 }
