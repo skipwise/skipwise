@@ -73,8 +73,15 @@ test("fail open: check with neither paths nor always runs everything", () => {
   assert.match(result.reason ?? "", /needs paths or always/)
 })
 
-test("fail open: unknown hint name runs everything", () => {
-  assertAllRun(plan(quick(["src/a.ts"], ["stlye"])), /unknown check "stlye"/)
+test("unknown hint names are ignored and listed; known ones still narrow", () => {
+  const result = plan(quick(["src/a.ts"], ["stlye", "types"]))
+  assert.equal(result.runAll, false)
+  assert.deepEqual(result.ignored, ["stlye"])
+  assert.deepEqual(runs(result), ["types", "security"])
+  const none = plan(quick(["src/a.ts"], ["stlye"]))
+  assert.deepEqual(none.ignored, ["stlye"])
+  assert.deepEqual(runs(none), ["style", "types", "security"])
+  assert.equal(plan(quick(["src/a.ts"], ["types"])).ignored, undefined)
 })
 
 test("fail open: bad inputs run everything", () => {
@@ -145,6 +152,47 @@ test("changes to CI files or the Skipwise config run everything", () => {
     ".github\\workflows\\ci.yml",
   ]) {
     assertAllRun(plan(quick(["docs/a.md", file], ["docs"])), /CI or Skipwise/)
+  }
+})
+
+test("only the workflow running Skipwise, the ones it calls and ruleFiles are rule files", () => {
+  const workflowFiles = [
+    ".github/workflows/ci.yml",
+    "./.github/workflows/b.yml",
+  ]
+  const input = {
+    ...quick(["docs/a.md", ".github/workflows/batch.yml"]),
+    workflowFiles,
+  }
+  assert.deepEqual(runs(plan(input)), ["docs", "security"])
+  for (const file of [".github/workflows/ci.yml", ".github/workflows/b.yml"]) {
+    const changed = { ...input, changedFiles: ["docs/a.md", file] }
+    assertAllRun(plan(changed), /CI or Skipwise/)
+  }
+  const ruleFiles = [".github/workflows/batch*.yml", "./scripts/ci/**"]
+  for (const file of [".github/workflows/batch.yml", "scripts/ci/run.sh"]) {
+    const changed = {
+      ...input,
+      config: { ...CONFIG, ruleFiles },
+      changedFiles: ["docs/a.md", file],
+    }
+    assertAllRun(plan(changed), /CI or Skipwise/)
+  }
+})
+
+test("fail open: unknown workflow files make every workflow a rule file", () => {
+  for (const workflowFiles of [undefined, [], "ci.yml", [1]]) {
+    const input = {
+      ...quick(["docs/a.md", ".github/workflows/batch.yml"]),
+      workflowFiles,
+    }
+    assertAllRun(plan(input), /CI or Skipwise/)
+  }
+  for (const ruleFiles of ["x/**", [""], [1]]) {
+    assertAllRun(
+      plan({ ...quick(["docs/a.md"]), config: { ...CONFIG, ruleFiles } }),
+      /ruleFiles must be a list of file patterns/
+    )
   }
 })
 

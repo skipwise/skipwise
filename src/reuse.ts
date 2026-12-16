@@ -86,13 +86,20 @@ function records(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isRecord) : []
 }
 
-// "success" only when every job named like the check passed; "none" when one
-// has no result (running, cancelled, skipped), so an older run may decide.
+// "success" only when every job named like the check, or like "<check> (...)"
+// as GitHub names matrix jobs, passed; "none" when one has no result
+// (running, cancelled, skipped), so an older run may decide.
 function result(
   jobs: Record<string, unknown>[],
   name: string
 ): "success" | "failed" | "none" {
-  const own = jobs.filter((j) => j.name === name)
+  const own = jobs.filter(
+    (j) =>
+      j.name === name ||
+      (typeof j.name === "string" &&
+        j.name.startsWith(`${name} (`) &&
+        j.name.endsWith(")"))
+  )
   const open = own.some(
     (j) =>
       j.conclusion === null ||
