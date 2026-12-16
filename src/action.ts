@@ -6,6 +6,7 @@ import { parseHint, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
 import { report } from "./report.ts"
+import { findPassed, testedLine } from "./reuse.ts"
 
 const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
 
@@ -26,7 +27,12 @@ function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"))
 }
 
-function planRun(config: unknown, env: Env, cwd: string): ActionResult {
+function planRun(
+  config: unknown,
+  env: Env,
+  cwd: string,
+  passed: unknown
+): ActionResult {
   const event = readJson(env.GITHUB_EVENT_PATH ?? "")
   const stage = pickStage(
     env.GITHUB_EVENT_NAME ?? "",
@@ -48,20 +54,31 @@ function planRun(config: unknown, env: Env, cwd: string): ActionResult {
     return {
       why,
       final: true,
-      plan: plan({ config, stage: "final", changedFiles }),
+      plan: plan({ config, stage: "final", changedFiles, passed }),
     }
   }
   return {
     why: `${stage.why} with a Skipwise-Run line`,
     final: false,
-    plan: plan({ config, stage: "quick", changedFiles: changes.files, hint }),
+    plan: plan({
+      config,
+      stage: "quick",
+      changedFiles: changes.files,
+      hint,
+      passed,
+    }),
     hint,
   }
 }
 
 // Every failure runs every check: unknown names leave the outputs empty, and
-// the workflow treats an empty output as "run".
-export function decideRun(env: Env, cwd: string): ActionResult {
+// the workflow treats an empty output as "run". passed: earlier passes on this
+// pull request, from findPassed.
+export function decideRun(
+  env: Env,
+  cwd: string,
+  passed?: unknown
+): ActionResult {
   let config: unknown
   try {
     config = readJson(join(cwd, CONFIG_FILE))
@@ -75,7 +92,7 @@ export function decideRun(env: Env, cwd: string): ActionResult {
     return { why: reason, final: true, plan: runAll(names, reason) }
   }
   try {
-    return planRun(config, env, cwd)
+    return planRun(config, env, cwd, passed)
   } catch (error) {
     const names = parsed.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
@@ -134,11 +151,15 @@ async function main(): Promise<void> {
     console.log(await report(env))
     return
   }
-  const result = decideRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
+  const cwd = env.GITHUB_WORKSPACE ?? process.cwd()
+  const result = decideRun(env, cwd, await findPassed(env, cwd))
   const text = summary(result)
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
+  const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
+  const tested = testedLine(env, ran)
+  if (tested !== undefined) console.log(tested)
 }
 
 if (process.argv[1] === import.meta.filename) {

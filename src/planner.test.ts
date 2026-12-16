@@ -240,3 +240,72 @@ test("fail open: bad needs runs everything", () => {
     assert.match(result.reason ?? "", reason)
   }
 })
+
+const REUSE = { ...NEEDS, reusePassed: true }
+const SHA = "abc1234def567890abc1234def567890abc12345"
+
+function reuseFinal(passed: unknown, changedFiles: unknown = ["test/a.ts"]) {
+  return { config: REUSE, changedFiles, passed, stage: "final" }
+}
+
+test("reusePassed: a pass with no matching changes since is skipped", () => {
+  const passed = {
+    build: { commit: SHA, files: ["test/a.ts"] },
+    test: { commit: SHA, files: ["test/a.ts"] },
+    e2e: { commit: SHA, files: ["test/a.ts"] },
+    docs: { commit: SHA, files: ["test/a.ts"] },
+  }
+  const result = plan(reuseFinal(passed))
+  assert.equal(result.runAll, false)
+  // test changed, so it reruns, and so does build, which it needs.
+  assert.deepEqual(runs(result), ["build", "test"])
+  assert.equal(result.checks[0]?.reason, "needed by test")
+  assert.deepEqual(result.checks[2], {
+    name: "e2e",
+    run: false,
+    reason: "passed on abc1234, no matching files changed since",
+  })
+})
+
+test("reusePassed: works on quick runs, after the hint", () => {
+  const passed = { test: { commit: SHA, files: ["docs/a.md"] } }
+  const input = {
+    config: REUSE,
+    changedFiles: ["test/a.ts", "docs/a.md"],
+    hint: ["test", "docs"],
+    passed,
+    stage: "quick",
+  }
+  assert.deepEqual(runs(plan(input)), ["docs"])
+})
+
+test("reusePassed: off, rule files, always checks or bad input reuse nothing", () => {
+  const pass = { commit: SHA, files: ["docs/a.md"] }
+  const all = ["build", "test", "e2e", "docs"]
+  const cases: [unknown, unknown, unknown][] = [
+    [NEEDS, { test: pass }, ["test/a.ts"]],
+    [{ ...NEEDS, reusePassed: false }, { test: pass }, ["test/a.ts"]],
+    [REUSE, { test: { ...pass, files: [".skipwise.json"] } }, ["test/a.ts"]],
+    [REUSE, { test: pass }, ["test/a.ts", ".github/workflows/ci.yml"]],
+    [REUSE, { test: pass }, undefined],
+    [REUSE, { test: { commit: SHA } }, ["test/a.ts"]],
+    [REUSE, [pass], ["test/a.ts"]],
+  ]
+  for (const [config, passed, changedFiles] of cases) {
+    const result = plan({ config, changedFiles, passed, stage: "final" })
+    assert.deepEqual(runs(result), all)
+    assert.equal(result.runAll, true)
+  }
+  const always = {
+    reusePassed: true,
+    checks: { audit: { always: true, paths: ["x/**"] } },
+  }
+  const input = { config: always, passed: { audit: pass }, stage: "final" }
+  assert.deepEqual(runs(plan({ ...input, changedFiles: ["test/a.ts"] })), [
+    "audit",
+  ])
+  assertAllRun(
+    plan({ ...quick(["docs/a.md"]), config: { ...CONFIG, reusePassed: 1 } }),
+    /reusePassed must be true or false/
+  )
+})
