@@ -86,6 +86,28 @@ test("the commit line, not draft status, picks quick or final", () => {
   }
 })
 
+test("skipOnFinal: a final run skips by paths and stays final", () => {
+  const config = { ...CONFIG, skipOnFinal: true }
+  const { clone, env } = setup(config, undefined, { message: "second" })
+  const result = decideRun(env, clone)
+  assert.equal(result.final, true)
+  assert.equal(result.why, "no Skipwise-Run line in the head commit")
+  assert.deepEqual(
+    result.plan.checks.map((c) => [c.name, c.run, c.reason]),
+    [
+      ["style", true, "a.txt changed"],
+      ["docs", true, "a.txt changed"],
+      ["build", false, "no matching files changed"],
+    ]
+  )
+  assert.match(outputs(result), /\nbuild=false\n.*\nfinal=true\n$/s)
+  for (const branch of ["main", "fix"]) {
+    const event = { event: push(branch), message: "second", name: "push" }
+    const pushed = setup(config, undefined, event)
+    assert.equal(decideRun(pushed.env, pushed.clone).plan.runAll, true)
+  }
+})
+
 test("outputs end with final, and a check named final makes all run", () => {
   const repo = setup()
   const quick = decideRun(repo.env, repo.clone)

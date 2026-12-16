@@ -8,7 +8,7 @@ export type Check = {
 }
 
 export type ConfigResult =
-  | { ok: true; checks: Check[] }
+  | { ok: true; checks: Check[]; skipOnFinal: boolean }
   | { ok: false; reason: string; names: string[] }
 
 const CHECK_KEYS = new Set(["paths", "always", "needs"])
@@ -51,6 +51,10 @@ export function parseConfig(raw: unknown): ConfigResult {
   if (!isRecord(checksRaw) || names.length === 0) {
     return { ok: false, reason: `${CONFIG_FILE} has no checks`, names }
   }
+  const { skipOnFinal = false } = isRecord(raw) ? raw : {}
+  if (typeof skipOnFinal !== "boolean") {
+    return { ok: false, reason: "skipOnFinal must be true or false", names }
+  }
   const checks: Check[] = []
   for (const name of names) {
     const check = parseCheck(name, checksRaw[name])
@@ -67,5 +71,5 @@ export function parseConfig(raw: unknown): ConfigResult {
       }
     }
   }
-  return { ok: true, checks }
+  return { ok: true, checks, skipOnFinal }
 }
