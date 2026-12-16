@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 
 import { isRecord } from "./config.ts"
+import { readJobGraph } from "./job-graph.ts"
 
 type Env = Record<string, string | undefined>
 
@@ -158,9 +159,10 @@ function headSha(env: Env): string | undefined {
 async function send(env: Env): Promise<string> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const plan = readPlan(env.INPUT_PLAN ?? "")
-  const [jobs, token] = await Promise.all([
+  const [jobs, token, graph] = await Promise.all([
     readJobs(env, signal),
     oidcToken(env, signal),
+    readJobGraph(env, signal),
   ])
   const checks = plan.checks.map((c) => ({ ...c, job: jobs.get(c.name) }))
   const body = {
@@ -173,6 +175,7 @@ async function send(env: Env): Promise<string> {
     stage: plan.stage,
     hint: plan.hint,
     checks,
+    jobs: graph,
   }
   const endpoint = (env.INPUT_ENDPOINT || `https://${AUDIENCE}`).replace(
     /\/+$/,

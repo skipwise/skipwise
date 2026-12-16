@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { createServer, type IncomingMessage } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -30,6 +30,14 @@ const JOBS = {
   ],
 }
 
+const WORKFLOW = `jobs:
+  types:
+    steps:
+      - run: echo secret command
+  gate:
+    needs: [types]
+`
+
 type Seen = { url: string; auth: string; body: string }
 
 // One local server plays the GitHub API, the OIDC service and the endpoint.
@@ -40,7 +48,9 @@ async function fakeServer(endpointStatus = 201) {
     for await (const chunk of req) body += String(chunk)
     const url = req.url ?? ""
     seen.push({ url, auth: req.headers.authorization ?? "", body })
-    if (url.startsWith("/repos/")) {
+    if (url.startsWith("/repos/acme/app/contents/")) {
+      res.end(WORKFLOW)
+    } else if (url.startsWith("/repos/")) {
       res.end(JSON.stringify(JOBS))
     } else if (url.startsWith("/oidc")) {
       res.end(JSON.stringify({ value: "jwt-123" }))
@@ -186,6 +196,55 @@ test("reasons that could name files or commit text are replaced", async () => {
       sent.checks.map((c) => c.reason),
       reasons.map(([, safe]) => safe)
     )
+  } finally {
+    fake.close()
+  }
+})
+
+test("the job graph is sent from the checkout, else from the contents API", async () => {
+  const fake = await fakeServer()
+  const workspace = mkdtempSync(join(tmpdir(), "skipwise-"))
+  const graph = [
+    { name: "types", needs: [] },
+    { name: "gate", needs: ["types"] },
+  ]
+  const extra = {
+    GITHUB_WORKFLOW_REF: "acme/app/.github/workflows/ci.yml@refs/pull/5/merge",
+    GITHUB_WORKFLOW_SHA: "w".repeat(40),
+    GITHUB_WORKSPACE: workspace,
+  }
+  const sent = async (more: Record<string, string> = {}) => {
+    fake.seen.length = 0
+    await report(env(fake.base, { ...extra, ...more }))
+    return fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
+  }
+  try {
+    const fetched = await sent()
+    assert.ok(
+      fake.seen.some(
+        (r) =>
+          r.url ===
+            `/repos/acme/app/contents/.github/workflows/ci.yml?ref=${"w".repeat(40)}` &&
+          r.auth === "Bearer gh-token"
+      )
+    )
+    assert.doesNotMatch(fetched, /secret command|ci\.yml/)
+    assert.deepEqual(JSON.parse(fetched).jobs, graph)
+
+    mkdirSync(join(workspace, ".github/workflows"), { recursive: true })
+    writeFileSync(
+      join(workspace, ".github/workflows/ci.yml"),
+      WORKFLOW.replace("types:", "types:\n    name: Types")
+    )
+    const local = await sent()
+    assert.ok(!fake.seen.some((r) => r.url.includes("/contents/")))
+    assert.deepEqual(JSON.parse(local).jobs, [
+      { name: "Types", needs: [] },
+      { name: "gate", needs: ["Types"] },
+    ])
+
+    writeFileSync(join(workspace, ".github/workflows/ci.yml"), "jobs: {}")
+    assert.equal(JSON.parse(await sent()).jobs, undefined)
   } finally {
     fake.close()
   }
