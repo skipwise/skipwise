@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
@@ -37,9 +38,9 @@ function push(branch: string): Event {
 function setup(
   config: unknown = CONFIG,
   sha?: string,
-  { event = pr(true), message = LINE, name = "pull_request" } = {}
+  { event = pr(true), message = LINE, name = "pull_request", files = {} } = {}
 ) {
-  const repo = shallowRepo(message)
+  const repo = shallowRepo(message, files)
   if (config !== null) {
     writeFileSync(join(repo.clone, ".skipwise.json"), JSON.stringify(config))
   }
@@ -138,6 +139,72 @@ test("outputs end with final, and a check named final makes all run", () => {
     /^style=true\ndocs=true\nbuild=true\nplan=\{"stage":"final","hint":\[\],/
   )
   assert.match(text, /\nfinal=true\n$/)
+})
+
+// The second commit edits batch.yml; ci.yml runs Skipwise.
+function workflows(ci: string | undefined, ref = WORKFLOW_REF) {
+  const files = { ".github/workflows/batch.yml": "x" }
+  const { clone, env } = setup(CONFIG, undefined, { files })
+  if (ci !== undefined) {
+    mkdirSync(join(clone, ".github/workflows"), { recursive: true })
+    writeFileSync(join(clone, ".github/workflows/ci.yml"), ci)
+  }
+  const full = {
+    ...env,
+    GITHUB_REPOSITORY: "acme/app",
+    GITHUB_WORKFLOW_REF: ref,
+  }
+  return decideRun(full, clone).plan
+}
+
+const WORKFLOW_REF = "acme/app/.github/workflows/ci.yml@refs/pull/1/merge"
+
+test("an edit to a workflow that does not run Skipwise skips as usual", () => {
+  const result = workflows("jobs: {}")
+  assert.equal(result.runAll, false)
+  const comment = workflows("# uses: ./.github/workflows/batch.yml\n")
+  assert.equal(comment.runAll, false)
+  assert.deepEqual(
+    result.checks.map((c) => c.run),
+    [false, true, false]
+  )
+})
+
+test("an edit to a workflow it calls, or an unknown workflow, runs everything", () => {
+  const calls = "    uses: ./.github/workflows/batch.yml\n"
+  for (const result of [
+    workflows(calls),
+    workflows(`${calls}    uses: ./.github/workflows/../../x.yml\n`),
+    workflows(undefined),
+    workflows("jobs: {}", ""),
+    workflows("jobs: {}", "acme/app/ci.yml@v1"),
+  ]) {
+    assert.equal(result.runAll, true)
+    assert.match(result.reason ?? "", /batch\.yml changed/)
+  }
+})
+
+test("unknown Skipwise-Run names show as a warning in the summary", () => {
+  const message = "second\n\nSkipwise-Run: docs nope,  style"
+  const { clone, env } = setup(CONFIG, undefined, { message })
+  const result = decideRun(env, clone)
+  assert.deepEqual(result.plan.ignored, ["nope"])
+  assert.deepEqual(
+    result.plan.checks.map((c) => c.run),
+    [true, true, false]
+  )
+  assert.match(
+    summary(result),
+    /\n\*\*Warning:\*\* Skipwise-Run names that are not checks, ignored: nope\n/
+  )
+  const log = execFileSync(process.execPath, ["src/action.ts"], {
+    env: { ...env, GITHUB_WORKSPACE: clone },
+    encoding: "utf8",
+  })
+  assert.match(
+    log,
+    /^::warning::Skipwise-Run names that are not checks, ignored: nope$/m
+  )
 })
 
 test("fail open: a missing config runs every job", () => {

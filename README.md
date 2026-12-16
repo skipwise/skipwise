@@ -40,7 +40,8 @@ Paste this into your `CLAUDE.md`, `AGENTS.md` or Cursor rules (also in
   naming the checks from `.skipwise.json` the whole pull request still needs
   on its quick run (only the latest commit's line counts). Leave out any
   check you already ran locally on what you changed; CI doesn't need to
-  repeat it. For example:
+  repeat it. Separate names with commas or spaces, and use only names from
+  `.skipwise.json`: any other name is ignored with a warning. For example:
 
   ```text
   fix the retry delay in the upload handler
@@ -81,6 +82,29 @@ each one cares about:
 - `final` is a reserved name: the action uses that output for the gate, so a
   check called `final` makes the config invalid, and every check runs.
 
+### Rule files
+
+A change to a rule file runs every check, because it can change how CI runs:
+
+- `.skipwise.json` and anything under `.github/actions/`.
+- The workflow file that runs Skipwise (read from `GITHUB_WORKFLOW_REF`),
+  and every local workflow it calls with `uses: ./.github/workflows/...`,
+  in turn.
+- `ruleFiles` (optional): more file patterns (globs) to treat as rule files,
+  for example another workflow or a script your checks run:
+
+  ```json
+  {
+    "ruleFiles": [".github/workflows/release.yml", "scripts/ci/**"],
+    "checks": { "docs": { "paths": ["docs/**"] } }
+  }
+  ```
+
+Other workflow files (a nightly batch job, a release job) are not rule
+files. When the workflow that runs Skipwise can't be found or read, every
+file under `.github/workflows/` is a rule file. Anything but a list of
+patterns in `ruleFiles` makes the config invalid, and every check runs.
+
 ### Skip on the final run too (optional)
 
 By default the final run (no `Skipwise-Run:` line) runs every check. Add
@@ -96,8 +120,7 @@ with a reason, like a quick run:
 ```
 
 - `always` checks and `needs` still run, and the hint is still ignored.
-- A change to `.github/workflows/`, `.github/actions/` or `.skipwise.json`,
-  or a run that cannot compare the whole change (any push, the merge queue,
+- A change to a [rule file](#rule-files), or a run that cannot compare the whole change (any push, the merge queue,
   any error) still runs everything.
 - The gate can still turn green on this run.
 - Any value other than `true` or `false` makes the config invalid, and every
@@ -132,15 +155,16 @@ checks that passed are skipped with a reason like
 - The files compared are the whole tested trees: the merge commit the
   earlier run tested against this run's merge commit.
 - Everything runs as without it when the base branch moved since, the
-  earlier commit is gone from the pull request (force push), a file under
-  `.github/workflows/` or `.github/actions/` or `.skipwise.json` changed,
-  the earlier commit can't be fetched, or GitHub can't be read in 10 seconds.
+  earlier commit is gone from the pull request (force push), a
+  [rule file](#rule-files) changed, the earlier commit can't be fetched, or GitHub can't be read in 10 seconds.
 - `always` checks always run, and when a check reruns, the checks it `needs`
   rerun too.
 - The `Skipwise-Run:` line can't make a reused check rerun; push a change to
   one of its files, or turn the setting off.
 - A check is reused only from a job named like it (the same rule as the
-  dashboard's job times), and the plan job must keep its id as its name.
+  dashboard's job times), or from matrix jobs GitHub names
+  `<check> (...)`, like `test (node 22, linux)`; those count only when every
+  one of them passed in that run. The plan job must keep its id as its name.
 - Any value other than `true` or `false` makes the config invalid, and every
   check runs.
 
@@ -195,7 +219,10 @@ step and no token (except to reuse earlier passes).
    its base, or the push's before and after. It fetches only the commits it
    needs, with the credentials `actions/checkout` left behind.
 3. **Hint.** The last `Skipwise-Run: style,types` line in the head commit
-   message.
+   message; names are split by commas, spaces or both. A name that is not a
+   check is ignored, with a warning in the job summary and the log; when no
+   known name is left, the line acts like an empty `Skipwise-Run:` line
+   (skip by paths only).
 4. **Answer.** One output per check (`true` or `false`), `final` (`true`
    when every check runs because of the stage or an error, or a pull request
    skips only by paths with `skipOnFinal`; `false` after a quick run), and
@@ -261,12 +288,13 @@ gate:
 
 ## Planning a run
 
-The planner takes four inputs, and a fifth with `reusePassed`:
+The planner takes these inputs:
 
 1. **config**: the `.skipwise.json` contents.
 2. **changedFiles**: the file paths changed in the push or pull request.
 3. **hint** (optional): the checks the agent asks for, e.g. `["style", "types"]`.
    The action reads it from a `Skipwise-Run: style,types` line in the commit message.
+   Names that are not checks are ignored and listed in the answer's `ignored`.
 4. **stage**: `quick` (a push whose head commit has a `Skipwise-Run:` line)
    or `final` (no line, the default branch, or the merge queue). `final`
    runs every check, unless the config has `"skipOnFinal": true` and
@@ -274,6 +302,9 @@ The planner takes four inputs, and a fifth with `reusePassed`:
 5. **passed** (optional): per check, an earlier pass on the same pull
    request, `{ "commit": "<sha>", "files": [...] }`, with the files changed
    since. Used only with `"reusePassed": true`; anything malformed is ignored.
+6. **workflowFiles** (optional): the workflow file that runs Skipwise and
+   the local ones it calls. Only these workflows are rule files; when
+   missing or empty, every file under `.github/workflows/` is.
 
 It answers `run` or `skip` for every check, with a reason.
 
@@ -304,13 +335,15 @@ cannot be read, `checks` is empty: run every check you have.
 
 ### Safety rules
 
-1. **Unsure means run.** Bad or missing config, an unknown check name in the
-   hint, a bad request, or any error: every check runs.
+1. **Unsure means run.** Bad or missing config, a bad request, or any
+   error: every check runs. An unknown check name in the hint is ignored
+   with a warning; the final run still runs every check.
 2. **The final stage runs everything**, so nothing skipped reaches `main`,
    unless the repo opts in with `skipOnFinal` (then a pull request's final
    run skips by paths only).
-3. **Changing the rules runs everything**: any file under
-   `.github/workflows/` or `.github/actions/`, or `.skipwise.json` itself.
+3. **Changing the rules runs everything**: any [rule file](#rule-files),
+   such as the workflow that runs Skipwise, `.github/actions/`, or
+   `.skipwise.json` itself.
 4. **The hint can only narrow a quick run**, among checks whose files changed.
    It never turns off an `always` check and does nothing in `final`.
 5. **Every skip has a written reason.**
