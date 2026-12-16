@@ -174,6 +174,24 @@ test("a check that passed earlier is reused; one whose files changed reruns", as
   )
 })
 
+test("matrix jobs count for their check only when all of them passed", async () => {
+  const r = repo()
+  const matrix = (second: string): Api => ({
+    ...earlier(r),
+    jobs: [
+      { id: 101, name: "plan", conclusion: "success" },
+      { id: 102, name: "test (node 22, linux)", conclusion: "success" },
+      { id: 103, name: "test (node 24, linux)", conclusion: second },
+      { id: 104, name: "docs", conclusion: "success" },
+      { id: 105, name: "docs-extra (a)", conclusion: "failure" },
+    ],
+  })
+  const green = await passedWith(r, matrix("success"))
+  assert.deepEqual(Object.keys(green.passed ?? {}), ["test", "docs"])
+  const partial = await passedWith(r, matrix("failure"))
+  assert.deepEqual(Object.keys(partial.passed ?? {}), ["docs"])
+})
+
 test("a rule file changed since the pass runs everything", async () => {
   const r = repo({ next: { ".github/workflows/ci.yml": "x" } })
   const { passed } = await passedWith(r, earlier(r))
