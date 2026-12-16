@@ -291,9 +291,9 @@ gate:
   3. the one job whose one-line job-level `if:` reads the check's output
      (`needs.plan.outputs.<check>`), when the check runs as a step there
      (see "Steps, not only jobs"). These are that whole job's times, an
-     upper bound for the step, sent with `shared: true` and the job's name
-     in `in`. When two jobs read the output, the check is sent without
-     times.
+     upper bound for the step, sent with the job's name in `in` (a skipped
+     check gets only `in`). When two jobs read the output, the check is
+     sent without times.
 
   A check with none of these is sent without times.
 
