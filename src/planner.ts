@@ -4,13 +4,21 @@ import { CONFIG_FILE, type Check, isRecord, parseConfig } from "./config.ts"
 
 type Decision = { name: string; run: boolean; reason: string }
 
-export type Plan = { runAll: boolean; reason?: string; checks: Decision[] }
+// ignored: names in the hint that are not checks.
+export type Plan = {
+  runAll: boolean
+  reason?: string
+  checks: Decision[]
+  ignored?: string[]
+}
 
 // Per check, the newest earlier pass on this pull request: its head commit
 // and the files changed between the tree it tested and this one.
 type Passed = Map<string, { commit: string; files: string[] }>
 
-const RULE_DIRS = [".github/workflows/", ".github/actions/"]
+// The files that decide how CI runs. workflows: the workflow file that runs
+// Skipwise and the local ones it calls; when unknown, every workflow counts.
+type Rules = { workflows: string[] | undefined; globs: string[] }
 
 export function runAll(names: string[], reason: string): Plan {
   return {
@@ -24,8 +32,12 @@ function isStringList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((v) => typeof v === "string")
 }
 
-function isRuleFile(file: string): boolean {
-  return file === CONFIG_FILE || RULE_DIRS.some((dir) => file.startsWith(dir))
+function isRuleFile(file: string, rules: Rules): boolean {
+  if (file === CONFIG_FILE || file.startsWith(".github/actions/")) return true
+  if (rules.globs.some((g) => matches(file, g))) return true
+  return rules.workflows === undefined
+    ? file.startsWith(".github/workflows/")
+    : rules.workflows.includes(file)
 }
 
 // matchesGlob never lets * or ** match a name starting with a dot, so also
@@ -65,12 +77,18 @@ function readPassed(value: unknown): Passed | undefined {
 // A check that would run is skipped when it passed earlier on this pull
 // request and none of its files, nor any rule file, changed since. Checks it
 // needs still run (addNeeds comes after).
-function reuse(checks: Check[], decisions: Decision[], passed: Passed): void {
+function reuse(
+  checks: Check[],
+  decisions: Decision[],
+  passed: Passed,
+  rules: Rules
+): void {
   for (const decision of decisions) {
     const check = checks.find((c) => c.name === decision.name)
     const earlier = passed.get(decision.name)
     if (!decision.run || check === undefined || check.always) continue
-    if (earlier === undefined || earlier.files.some(isRuleFile)) continue
+    if (earlier === undefined) continue
+    if (earlier.files.some((f) => isRuleFile(f, rules))) continue
     if (earlier.files.some((f) => check.paths.some((p) => matches(f, p)))) {
       continue
     }
@@ -111,29 +129,23 @@ function addNeeds(checks: Check[], decisions: Decision[]): void {
 
 function planQuick(
   changedFiles: unknown,
-  hint: unknown,
+  hint: string[] | undefined,
   checks: Check[],
   names: string[],
-  passed: Passed | undefined
+  passed: Passed | undefined,
+  rules: Rules
 ): Plan {
   if (!isStringList(changedFiles) || changedFiles.length === 0) {
     return runAll(names, "changed files missing or empty")
   }
-  if (hint !== undefined && !isStringList(hint)) {
-    return runAll(names, "hint is not a list of check names")
-  }
-  const unknown = hint?.find((h) => !names.includes(h))
-  if (unknown !== undefined) {
-    return runAll(names, `unknown check "${unknown}" in hint`)
-  }
   const files = changedFiles.map(cleanPath)
-  const ruleFile = files.find(isRuleFile)
+  const ruleFile = files.find((f) => isRuleFile(f, rules))
   if (ruleFile !== undefined) {
     return runAll(names, `${ruleFile} changed (CI or Skipwise config)`)
   }
   const narrow = hint?.length ? hint : undefined
   const decisions = checks.map((c) => decide(c, files, narrow))
-  if (passed !== undefined) reuse(checks, decisions, passed)
+  if (passed !== undefined) reuse(checks, decisions, passed, rules)
   addNeeds(checks, decisions)
   return { runAll: false, checks: decisions }
 }
@@ -144,17 +156,18 @@ function finalAll(
   checks: Check[],
   names: string[],
   changedFiles: unknown,
-  passed: Passed | undefined
+  passed: Passed | undefined,
+  rules: Rules
 ): Plan {
   const all = runAll(names, "final stage runs every check")
   if (
     passed === undefined ||
     !isStringList(changedFiles) ||
-    changedFiles.some((f) => isRuleFile(cleanPath(f)))
+    changedFiles.some((f) => isRuleFile(cleanPath(f), rules))
   ) {
     return all
   }
-  reuse(checks, all.checks, passed)
+  reuse(checks, all.checks, passed, rules)
   if (all.checks.every((c) => c.run)) return all
   addNeeds(checks, all.checks)
   return { runAll: false, checks: all.checks }
@@ -169,24 +182,46 @@ export function plan(input: unknown): Plan {
     if (!config.ok) return runAll(config.names, config.reason)
     names = config.checks.map((c) => c.name)
     const passed = config.reusePassed ? readPassed(body.passed) : undefined
+    const workflows =
+      isStringList(body.workflowFiles) && body.workflowFiles.length > 0
+        ? body.workflowFiles.map(cleanPath)
+        : undefined
+    const rules = { workflows, globs: config.ruleFiles.map(cleanPath) }
     // With skipOnFinal, the final stage skips by paths like quick, but a hint
     // never narrows it.
     if (body.stage === "final") {
       if (!config.skipOnFinal || body.changedFiles === undefined) {
-        return finalAll(config.checks, names, body.changedFiles, passed)
+        return finalAll(config.checks, names, body.changedFiles, passed, rules)
       }
       return planQuick(
         body.changedFiles,
         undefined,
         config.checks,
         names,
-        passed
+        passed,
+        rules
       )
     }
     if (body.stage !== "quick") {
       return runAll(names, `unknown stage "${String(body.stage)}"`)
     }
-    return planQuick(body.changedFiles, body.hint, config.checks, names, passed)
+    const { hint } = body
+    if (hint !== undefined && !isStringList(hint)) {
+      return runAll(names, "hint is not a list of check names")
+    }
+    // Unknown names are ignored (the final run is the safety net); with none
+    // left, the hint is like an empty Skipwise-Run line.
+    const known = hint?.filter((h) => names.includes(h))
+    const ignored = hint?.filter((h) => !names.includes(h)) ?? []
+    const result = planQuick(
+      body.changedFiles,
+      known,
+      config.checks,
+      names,
+      passed,
+      rules
+    )
+    return ignored.length > 0 ? { ...result, ignored } : result
   } catch (error) {
     return runAll(names, `planner error: ${String(error)}`)
   }
