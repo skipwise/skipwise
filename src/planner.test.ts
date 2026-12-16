@@ -107,6 +107,35 @@ test("final stage runs everything, hint or not", () => {
   }
 })
 
+function final(changedFiles: unknown, skipOnFinal: unknown, hint?: unknown) {
+  const config = { ...CONFIG, skipOnFinal }
+  return { ...quick(changedFiles, hint), config, stage: "final" }
+}
+
+test("skipOnFinal: the final stage skips by paths, never by hint", () => {
+  for (const hint of [undefined, ["style"]]) {
+    const result = plan(final(["docs/a.md"], true, hint))
+    assert.equal(result.runAll, false)
+    assert.deepEqual(runs(result), ["docs", "security"])
+    assert.equal(result.checks[0]?.reason, "no matching files changed")
+  }
+})
+
+test("skipOnFinal: off, no files, rule files or bad files run everything", () => {
+  const cases: [unknown, unknown, RegExp][] = [
+    [["docs/a.md"], false, /final stage runs every check/],
+    [["docs/a.md"], undefined, /final stage runs every check/],
+    [undefined, true, /final stage runs every check/],
+    [[], true, /changed files missing/],
+    [["docs/a.md", ".skipwise.json"], true, /CI or Skipwise/],
+    [["docs/a.md", ".github/workflows/ci.yml"], true, /CI or Skipwise/],
+    [["docs/a.md"], "yes", /skipOnFinal must be true or false/],
+  ]
+  for (const [files, skipOnFinal, reason] of cases) {
+    assertAllRun(plan(final(files, skipOnFinal)), reason)
+  }
+})
+
 test("changes to CI files or the Skipwise config run everything", () => {
   for (const file of [
     ".github/workflows/ci.yml",
