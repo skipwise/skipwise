@@ -13,6 +13,8 @@ jobs:
   #    request skipped only by paths).
   plan:
     runs-on: ubuntu-latest
+    # actions and pull-requests: read only matter with "reusePassed": true.
+    permissions: { contents: read, actions: read, pull-requests: read }
     outputs:
       final: ${{ steps.skipwise.outputs.final }}
       build: ${{ steps.skipwise.outputs.build }}

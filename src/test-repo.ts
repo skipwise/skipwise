@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { git as gitIn } from "./git.ts"
 
 // Test helper: a throwaway origin repo and a shallow clone of it.
-function git(cwd: string, ...args: string[]): string {
+export function git(cwd: string, ...args: string[]): string {
   return gitIn(cwd, [
     "-c",
     "user.name=t",

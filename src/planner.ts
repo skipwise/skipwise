@@ -6,6 +6,10 @@ type Decision = { name: string; run: boolean; reason: string }
 
 export type Plan = { runAll: boolean; reason?: string; checks: Decision[] }
 
+// Per check, the newest earlier pass on this pull request: its head commit
+// and the files changed between the tree it tested and this one.
+type Passed = Map<string, { commit: string; files: string[] }>
+
 const RULE_DIRS = [".github/workflows/", ".github/actions/"]
 
 export function runAll(names: string[], reason: string): Plan {
@@ -32,6 +36,47 @@ function undot(path: string): string {
 
 function matches(file: string, pattern: string): boolean {
   return matchesGlob(file, pattern) || matchesGlob(undot(file), undot(pattern))
+}
+
+function cleanPath(file: string): string {
+  return file.replaceAll("\\", "/").replace(/^(\.\/)+/, "")
+}
+
+// Anything malformed means no reuse, so every check decides as without it.
+function readPassed(value: unknown): Passed | undefined {
+  if (!isRecord(value)) return undefined
+  const passed: Passed = new Map()
+  for (const [name, entry] of Object.entries(value)) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.commit !== "string" ||
+      !isStringList(entry.files)
+    ) {
+      return undefined
+    }
+    passed.set(name, {
+      commit: entry.commit,
+      files: entry.files.map(cleanPath),
+    })
+  }
+  return passed
+}
+
+// A check that would run is skipped when it passed earlier on this pull
+// request and none of its files, nor any rule file, changed since. Checks it
+// needs still run (addNeeds comes after).
+function reuse(checks: Check[], decisions: Decision[], passed: Passed): void {
+  for (const decision of decisions) {
+    const check = checks.find((c) => c.name === decision.name)
+    const earlier = passed.get(decision.name)
+    if (!decision.run || check === undefined || check.always) continue
+    if (earlier === undefined || earlier.files.some(isRuleFile)) continue
+    if (earlier.files.some((f) => check.paths.some((p) => matches(f, p)))) {
+      continue
+    }
+    decision.run = false
+    decision.reason = `passed on ${earlier.commit.slice(0, 7)}, no matching files changed since`
+  }
 }
 
 function decide(check: Check, files: string[], hint?: string[]): Decision {
@@ -68,7 +113,8 @@ function planQuick(
   changedFiles: unknown,
   hint: unknown,
   checks: Check[],
-  names: string[]
+  names: string[],
+  passed: Passed | undefined
 ): Plan {
   if (!isStringList(changedFiles) || changedFiles.length === 0) {
     return runAll(names, "changed files missing or empty")
@@ -80,17 +126,38 @@ function planQuick(
   if (unknown !== undefined) {
     return runAll(names, `unknown check "${unknown}" in hint`)
   }
-  const files = changedFiles.map((f) =>
-    f.replaceAll("\\", "/").replace(/^(\.\/)+/, "")
-  )
+  const files = changedFiles.map(cleanPath)
   const ruleFile = files.find(isRuleFile)
   if (ruleFile !== undefined) {
     return runAll(names, `${ruleFile} changed (CI or Skipwise config)`)
   }
   const narrow = hint?.length ? hint : undefined
   const decisions = checks.map((c) => decide(c, files, narrow))
+  if (passed !== undefined) reuse(checks, decisions, passed)
   addNeeds(checks, decisions)
   return { runAll: false, checks: decisions }
+}
+
+// The final stage runs every check, minus reused passes. Reuse needs the
+// pull request's changed files, and none of them may be a rule file.
+function finalAll(
+  checks: Check[],
+  names: string[],
+  changedFiles: unknown,
+  passed: Passed | undefined
+): Plan {
+  const all = runAll(names, "final stage runs every check")
+  if (
+    passed === undefined ||
+    !isStringList(changedFiles) ||
+    changedFiles.some((f) => isRuleFile(cleanPath(f)))
+  ) {
+    return all
+  }
+  reuse(checks, all.checks, passed)
+  if (all.checks.every((c) => c.run)) return all
+  addNeeds(checks, all.checks)
+  return { runAll: false, checks: all.checks }
 }
 
 // Takes the raw request body; anything it cannot read runs every check.
@@ -101,18 +168,25 @@ export function plan(input: unknown): Plan {
     const config = parseConfig(body.config)
     if (!config.ok) return runAll(config.names, config.reason)
     names = config.checks.map((c) => c.name)
+    const passed = config.reusePassed ? readPassed(body.passed) : undefined
     // With skipOnFinal, the final stage skips by paths like quick, but a hint
     // never narrows it.
     if (body.stage === "final") {
       if (!config.skipOnFinal || body.changedFiles === undefined) {
-        return runAll(names, "final stage runs every check")
+        return finalAll(config.checks, names, body.changedFiles, passed)
       }
-      return planQuick(body.changedFiles, undefined, config.checks, names)
+      return planQuick(
+        body.changedFiles,
+        undefined,
+        config.checks,
+        names,
+        passed
+      )
     }
     if (body.stage !== "quick") {
       return runAll(names, `unknown stage "${String(body.stage)}"`)
     }
-    return planQuick(body.changedFiles, body.hint, config.checks, names)
+    return planQuick(body.changedFiles, body.hint, config.checks, names, passed)
   } catch (error) {
     return runAll(names, `planner error: ${String(error)}`)
   }

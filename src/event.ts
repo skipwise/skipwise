@@ -14,7 +14,7 @@ export type Stage =
   | { stage: "final"; why: string }
   | { stage: "quick"; why: string; range: Range }
 
-const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+export const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
 const NO_COMMIT = /^0+$/
 
 function final(why: string): Stage {
