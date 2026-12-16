@@ -79,6 +79,33 @@ each one cares about:
 - `final` is a reserved name: the action uses that output for the gate, so a
   check called `final` makes the config invalid, and every check runs.
 
+### Skip on the final run too (optional)
+
+By default the final run (no `Skipwise-Run:` line) runs every check. Add
+`"skipOnFinal": true` next to `checks` and the final run of a pull request
+also skips checks whose `paths` match no changed file,
+with a reason, like a quick run:
+
+```json
+{
+  "skipOnFinal": true,
+  "checks": { "docs": { "paths": ["docs/**"] } }
+}
+```
+
+- `always` checks and `needs` still run, and the hint is still ignored.
+- A change to `.github/workflows/`, `.github/actions/` or `.skipwise.json`,
+  or a run that cannot compare the whole change (any push, the merge queue,
+  any error) still runs everything.
+- The gate can still turn green on this run.
+- Any value other than `true` or `false` makes the config invalid, and every
+  check runs.
+
+**Risk:** the final run is your safety net for a wrong `paths` list. With
+`skipOnFinal`, a check whose `paths` miss a file it really depends on is
+skipped at merge time too, and broken code can reach `main`. Turn it on
+only when you trust your `paths`.
+
 ### Steps, not only jobs
 
 A check's output can switch a single step instead of a whole job. Give the
@@ -106,8 +133,9 @@ step and no token.
 
 1. **Stage.** `quick` when the head commit message has a `Skipwise-Run:`
    line and the run is for a pull request (draft or not) or a push to a
-   branch other than the default one. `final` (every check runs) for
-   everything else: no line, a push to the default branch, `merge_group`,
+   branch other than the default one. `final` (every check runs, or only
+   skips by paths on a pull request with `skipOnFinal`) for everything
+   else: no line, a push to the default branch, `merge_group`,
    and any other event. Draft status does not matter.
 2. **Changed files.** `git diff` of the pull request's merge commit against
    its base, or the push's before and after. It fetches only the commits it
@@ -115,10 +143,11 @@ step and no token.
 3. **Hint.** The last `Skipwise-Run: style,types` line in the head commit
    message.
 4. **Answer.** One output per check (`true` or `false`), `final` (`true`
-   when every check runs because of the stage or an error, `false` after a
-   quick run), and a table in the job summary with every check, run or
-   skip, and the reason. The gate stays red unless `final` is `true`, so it
-   turns green only after a full run that passed.
+   when every check runs because of the stage or an error, or a pull request
+   skips only by paths with `skipOnFinal`; `false` after a quick run), and
+   a table in the job summary with every check, run or skip, and the reason.
+   The gate stays red unless `final` is `true`, so it turns green only after
+   a final run that passed.
 
 A first push of a new branch, a force push it cannot compare, a missing
 config or any error: every check runs.
@@ -185,7 +214,9 @@ The planner takes four inputs:
 3. **hint** (optional): the checks the agent asks for, e.g. `["style", "types"]`.
    The action reads it from a `Skipwise-Run: style,types` line in the commit message.
 4. **stage**: `quick` (a push whose head commit has a `Skipwise-Run:` line)
-   or `final` (no line, the default branch, or the merge queue).
+   or `final` (no line, the default branch, or the merge queue). `final`
+   runs every check, unless the config has `"skipOnFinal": true` and
+   changedFiles is given: then it skips by paths and ignores the hint.
 
 It answers `run` or `skip` for every check, with a reason.
 
@@ -218,7 +249,9 @@ cannot be read, `checks` is empty: run every check you have.
 
 1. **Unsure means run.** Bad or missing config, an unknown check name in the
    hint, a bad request, or any error: every check runs.
-2. **The final stage runs everything**, so nothing skipped reaches `main`.
+2. **The final stage runs everything**, so nothing skipped reaches `main`,
+   unless the repo opts in with `skipOnFinal` (then a pull request's final
+   run skips by paths only).
 3. **Changing the rules runs everything**: any file under
    `.github/workflows/` or `.github/actions/`, or `.skipwise.json` itself.
 4. **The hint can only narrow a quick run**, among checks whose files changed.
@@ -226,7 +259,8 @@ cannot be read, `checks` is empty: run every check you have.
 5. **Every skip has a written reason.**
 
 A change that touches no check's files (for example only `README.md`) skips
-those checks in `quick`; the final stage still runs them all.
+those checks in `quick`; the final stage still runs them all (or skips them
+too with `skipOnFinal`).
 
 ## Commands
 

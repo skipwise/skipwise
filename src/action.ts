@@ -11,8 +11,9 @@ const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
 
 type Env = Record<string, string | undefined>
 
-// final: every check runs because of the stage or an error, so the gate may
-// turn green. A quick run is never final, even when every check ran. hint is
+// final: every check runs because of the stage or an error, or a pull request
+// skips by paths with skipOnFinal, so the gate may turn green. A quick run is
+// never final, even when every check ran. hint is
 // the agent's Skipwise-Run list on a quick run.
 export type ActionResult = {
   why: string
@@ -40,7 +41,15 @@ function planRun(config: unknown, env: Env, cwd: string): ActionResult {
       changes === undefined
         ? stage.why
         : "no Skipwise-Run line in the head commit"
-    return { why, final: true, plan: plan({ config, stage: "final" }) }
+    // A push diff covers only that push, not the whole branch, so only a
+    // pull request's final run may skip by paths.
+    const changedFiles =
+      env.GITHUB_EVENT_NAME === "pull_request" ? changes?.files : undefined
+    return {
+      why,
+      final: true,
+      plan: plan({ config, stage: "final", changedFiles }),
+    }
   }
   return {
     why: `${stage.why} with a Skipwise-Run line`,

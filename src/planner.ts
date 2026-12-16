@@ -65,11 +65,11 @@ function addNeeds(checks: Check[], decisions: Decision[]): void {
 }
 
 function planQuick(
-  input: Record<string, unknown>,
+  changedFiles: unknown,
+  hint: unknown,
   checks: Check[],
   names: string[]
 ): Plan {
-  const { changedFiles, hint } = input
   if (!isStringList(changedFiles) || changedFiles.length === 0) {
     return runAll(names, "changed files missing or empty")
   }
@@ -101,13 +101,18 @@ export function plan(input: unknown): Plan {
     const config = parseConfig(body.config)
     if (!config.ok) return runAll(config.names, config.reason)
     names = config.checks.map((c) => c.name)
+    // With skipOnFinal, the final stage skips by paths like quick, but a hint
+    // never narrows it.
     if (body.stage === "final") {
-      return runAll(names, "final stage runs every check")
+      if (!config.skipOnFinal || body.changedFiles === undefined) {
+        return runAll(names, "final stage runs every check")
+      }
+      return planQuick(body.changedFiles, undefined, config.checks, names)
     }
     if (body.stage !== "quick") {
       return runAll(names, `unknown stage "${String(body.stage)}"`)
     }
-    return planQuick(body, config.checks, names)
+    return planQuick(body.changedFiles, body.hint, config.checks, names)
   } catch (error) {
     return runAll(names, `planner error: ${String(error)}`)
   }
