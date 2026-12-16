@@ -165,6 +165,10 @@ test("reasons that could name files or commit text are replaced", async () => {
   const reasons: [string, string][] = [
     ["src/secret.ts changed", "files changed"],
     [
+      "passed on abc1234, no matching files changed since",
+      "passed earlier, no matching files changed since",
+    ],
+    [
       ".github/workflows/ci.yml changed (CI or Skipwise config)",
       "CI or Skipwise config changed",
     ],

@@ -41,6 +41,9 @@ function safeReason(reason: string): string {
   if (KEPT_REASONS.has(reason)) return reason
   // Names a check, which is sent anyway.
   if (reason.startsWith("needed by ")) return reason
+  if (/^passed on \S+, no matching files changed since$/.test(reason)) {
+    return "passed earlier, no matching files changed since"
+  }
   if (reason.endsWith(" changed (CI or Skipwise config)")) {
     return "CI or Skipwise config changed"
   }

@@ -12,7 +12,7 @@ inputs:
     description: Report mode. Where to send the run.
     default: https://skipwise.dev
   token:
-    description: Report mode. Reads this run's job timings; never sent anywhere.
+    description: Reads this run's job timings (report mode) or, with reusePassed, earlier runs of the pull request; never sent anywhere.
     default: ${{ github.token }}
 branding:
   icon: fast-forward

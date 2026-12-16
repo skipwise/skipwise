@@ -24,7 +24,9 @@ Status: early (v1).
    Make it the one required check if your GitHub plan allows it.
 
 [`examples/workflow.yml`](examples/workflow.yml) is the whole setup, ready
-to copy. No server, no token, no GitHub App.
+to copy. No server, no token, no GitHub App (the optional
+[reuse of earlier passes](#reuse-earlier-passes-optional) reads GitHub with
+the job's own token).
 
 ## Tell your agents
 
@@ -106,6 +108,58 @@ with a reason, like a quick run:
 skipped at merge time too, and broken code can reach `main`. Turn it on
 only when you trust your `paths`.
 
+### Reuse earlier passes (optional)
+
+Add `"reusePassed": true` next to `checks` and a pull request run skips a
+check that already passed on an earlier commit of the same pull request when
+none of its `paths` changed since. For example: a full run fails only on
+`test`, the agent fixes one test file and pushes; `test` reruns, and the
+checks that passed are skipped with a reason like
+`passed on abc1234, no matching files changed since`.
+
+```json
+{
+  "reusePassed": true,
+  "checks": { "test": { "paths": ["test/**"] } }
+}
+```
+
+- It works on quick and final runs of pull requests, with or without
+  `skipOnFinal`. The gate can still turn green on a final run that reused
+  passes.
+- Only results from the same pull request count, and only the newest real
+  result of each check: a later fail is never skipped over.
+- The files compared are the whole tested trees: the merge commit the
+  earlier run tested against this run's merge commit.
+- Everything runs as without it when the base branch moved since, the
+  earlier commit is gone from the pull request (force push), a file under
+  `.github/workflows/` or `.github/actions/` or `.skipwise.json` changed,
+  the earlier commit can't be fetched, or GitHub can't be read in 10 seconds.
+- `always` checks always run, and when a check reruns, the checks it `needs`
+  rerun too.
+- The `Skipwise-Run:` line can't make a reused check rerun; push a change to
+  one of its files, or turn the setting off.
+- A check is reused only from a job named like it (the same rule as the
+  dashboard's job times), and the plan job must keep its id as its name.
+- Any value other than `true` or `false` makes the config invalid, and every
+  check runs.
+
+**Permissions:** the plan job reads earlier runs, their jobs and the plan
+job's log with the run's own token, which never leaves your CI. Give it:
+
+```yaml
+plan:
+  permissions: { contents: read, actions: read, pull-requests: read }
+```
+
+Each plan run on a pull request prints one line to its log,
+`Skipwise-Tested:` with the pull request number, the merge commit it tested
+and the checks it ran; later runs read it. It prints whether or not the
+setting is on.
+
+**Risk:** like `skipOnFinal`, it trusts your `paths`. A check whose `paths`
+miss a file it really depends on is not rerun when that file changes.
+
 ### Steps, not only jobs
 
 A check's output can switch a single step instead of a whole job. Give the
@@ -129,7 +183,7 @@ check that should save the most time is best as its own job.
 ## The action
 
 `action.yml` runs inside your CI on the runner's own Node 24, with no build
-step and no token.
+step and no token (except to reuse earlier passes).
 
 1. **Stage.** `quick` when the head commit message has a `Skipwise-Run:`
    line and the run is for a pull request (draft or not) or a push to a
@@ -207,7 +261,7 @@ gate:
 
 ## Planning a run
 
-The planner takes four inputs:
+The planner takes four inputs, and a fifth with `reusePassed`:
 
 1. **config**: the `.skipwise.json` contents.
 2. **changedFiles**: the file paths changed in the push or pull request.
@@ -217,6 +271,9 @@ The planner takes four inputs:
    or `final` (no line, the default branch, or the merge queue). `final`
    runs every check, unless the config has `"skipOnFinal": true` and
    changedFiles is given: then it skips by paths and ignores the hint.
+5. **passed** (optional): per check, an earlier pass on the same pull
+   request, `{ "commit": "<sha>", "files": [...] }`, with the files changed
+   since. Used only with `"reusePassed": true`; anything malformed is ignored.
 
 It answers `run` or `skip` for every check, with a reason.
 
@@ -275,14 +332,14 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 
 ## Folders
 
-| Path             | What                                                                                                                                 |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/`           | The planner (`config.ts`, `planner.ts`, `server.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `report.ts`, `job-graph.ts`) |
-| `action.yml`     | The GitHub Action                                                                                                                    |
-| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                      |
-| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                   |
-| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                           |
-| `.skipwise.json` | This repo's own checks                                                                                                               |
+| Path             | What                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/`           | The planner (`config.ts`, `planner.ts`, `server.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `reuse.ts`, `report.ts`, `job-graph.ts`) |
+| `action.yml`     | The GitHub Action                                                                                                                                |
+| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                  |
+| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                               |
+| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                       |
+| `.skipwise.json` | This repo's own checks                                                                                                                           |
 
 ## License
 

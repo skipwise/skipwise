@@ -19,6 +19,12 @@ function hasCommit(cwd: string, ref: string): boolean {
   }
 }
 
+export function changedFiles(cwd: string, from: string, to: string): string[] {
+  return git(cwd, ["diff", "--name-only", "--no-renames", "-z", from, to])
+    .split("\0")
+    .filter((f) => f !== "")
+}
+
 // Fetches only what is missing, using the credentials actions/checkout left
 // behind, so no token is needed. Throws when git cannot answer.
 export function readChanges(
@@ -36,16 +42,7 @@ export function readChanges(
       ...range.fetch,
     ])
   }
-  const files = git(cwd, [
-    "diff",
-    "--name-only",
-    "--no-renames",
-    "-z",
-    base,
-    head,
-  ])
-    .split("\0")
-    .filter((f) => f !== "")
+  const files = changedFiles(cwd, base, head)
   const message = git(cwd, ["log", "-1", "--format=%B", hintCommit])
   return { files, message }
 }
