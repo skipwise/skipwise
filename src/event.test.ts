@@ -70,6 +70,13 @@ test("hint comes from the last Skipwise-Run line", () => {
   assert.deepEqual(parseHint("x\n\nskipwise-run: docs\nSkipwise-Run: style"), [
     "style",
   ])
+  assert.deepEqual(parseHint("x\n\nSkipwise-Run: a b,c ,  d\t e\n"), [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+  ])
   assert.deepEqual(parseHint("x\n\nSkipwise-Run: ,\n"), [])
   assert.equal(parseHint("fix typo\n\nsee Skipwise-Run: style"), undefined)
   assert.equal(parseHint(""), undefined)

@@ -128,12 +128,17 @@ export function jobsByOutput(text: string): Map<string, string[]> {
   return byOutput
 }
 
+// The running workflow's path, like ".github/workflows/ci.yml".
+export function workflowPath(env: Env): string | undefined {
+  return /^[^/]+\/[^/]+\/(\.github\/workflows\/[^@]+)@/.exec(
+    env.GITHUB_WORKFLOW_REF ?? ""
+  )?.[1]
+}
+
 // The running workflow, from the checkout when there is one, else from the
 // GitHub API with the run's token (needs `contents: read`).
 async function workflowText(env: Env, signal: AbortSignal): Promise<string> {
-  const path = /^[^/]+\/[^/]+\/(\.github\/workflows\/[^@]+)@/.exec(
-    env.GITHUB_WORKFLOW_REF ?? ""
-  )?.[1]
+  const path = workflowPath(env)
   if (path === undefined) throw new Error("no workflow path")
   try {
     return readFileSync(join(env.GITHUB_WORKSPACE ?? "", path), "utf8")

@@ -4,7 +4,8 @@
   naming the checks from `.skipwise.json` the whole pull request still needs
   on its quick run (only the latest commit's line counts). Leave out any
   check you already ran locally on what you changed; CI doesn't need to
-  repeat it. For example:
+  repeat it. Separate names with commas or spaces, and use only names from
+  `.skipwise.json`: any other name is ignored with a warning. For example:
 
   ```text
   fix the retry delay in the upload handler
