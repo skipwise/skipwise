@@ -4,11 +4,14 @@ import { join } from "node:path"
 import { CONFIG_FILE, parseConfig } from "./config.ts"
 import { parseHint, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
+import { workflowPath } from "./job-graph.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
 import { report } from "./report.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 
 const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
+const LOCAL_WORKFLOW =
+  /^[\t -]*uses:\s*["']?\.\/(\.github\/workflows\/[^\s"'#@]+)/gm
 
 type Env = Record<string, string | undefined>
 
@@ -27,6 +30,29 @@ function readJson(path: string): unknown {
   return JSON.parse(readFileSync(path, "utf8"))
 }
 
+// The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
+// local workflow it calls, in turn. undefined when one cannot be read, so the
+// planner counts every workflow file.
+function workflowFiles(env: Env, cwd: string): string[] | undefined {
+  const first = workflowPath(env)
+  if (first === undefined) return undefined
+  const queue = [first]
+  const found = new Set<string>()
+  while (queue.length > 0) {
+    const file = queue.pop() ?? ""
+    if (file.includes("..")) return undefined
+    if (found.has(file)) continue
+    found.add(file)
+    try {
+      const text = readFileSync(join(cwd, file), "utf8")
+      for (const m of text.matchAll(LOCAL_WORKFLOW)) queue.push(m[1] ?? "")
+    } catch {
+      return undefined
+    }
+  }
+  return [...found]
+}
+
 function planRun(
   config: unknown,
   env: Env,
@@ -42,6 +68,7 @@ function planRun(
   const changes =
     stage.stage === "quick" ? readChanges(stage.range, cwd) : undefined
   const hint = changes && parseHint(changes.message)
+  const workflows = workflowFiles(env, cwd)
   if (changes === undefined || hint === undefined) {
     const why =
       changes === undefined
@@ -54,7 +81,13 @@ function planRun(
     return {
       why,
       final: true,
-      plan: plan({ config, stage: "final", changedFiles, passed }),
+      plan: plan({
+        config,
+        stage: "final",
+        changedFiles,
+        passed,
+        workflowFiles: workflows,
+      }),
     }
   }
   return {
@@ -66,6 +99,7 @@ function planRun(
       changedFiles: changes.files,
       hint,
       passed,
+      workflowFiles: workflows,
     }),
     hint,
   }
@@ -104,17 +138,26 @@ function cell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll(/[\r\n]/g, " ")
 }
 
-export function summary({ why, plan: result }: ActionResult): string {
+// Shown in the summary and as a log warning.
+function ignoredText({ plan: result }: ActionResult): string | undefined {
+  if (result.ignored === undefined) return undefined
+  return `Skipwise-Run names that are not checks, ignored: ${result.ignored.join(", ")}`
+}
+
+export function summary(result: ActionResult): string {
+  const { why, plan: decisions } = result
   const lines = [`### Skipwise: ${cell(why)}`, ""]
-  if (result.runAll && result.reason !== why) {
-    lines.push(`Every check runs: ${cell(result.reason ?? "")}`, "")
+  const ignored = ignoredText(result)
+  if (ignored !== undefined) lines.push(`**Warning:** ${cell(ignored)}`, "")
+  if (decisions.runAll && decisions.reason !== why) {
+    lines.push(`Every check runs: ${cell(decisions.reason ?? "")}`, "")
   }
-  if (result.checks.length === 0) {
+  if (decisions.checks.length === 0) {
     lines.push("No checks were read, so every job runs.")
     return `${lines.join("\n")}\n`
   }
   lines.push("| Check | Decision | Reason |", "| --- | --- | --- |")
-  for (const c of result.checks) {
+  for (const c of decisions.checks) {
     const decision = c.run ? "run" : "skip"
     lines.push(`| ${cell(c.name)} | ${decision} | ${cell(c.reason)} |`)
   }
@@ -157,6 +200,8 @@ async function main(): Promise<void> {
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
+  const ignored = ignoredText(result)
+  if (ignored !== undefined) console.log(`::warning::${ignored}`)
   const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
   const tested = testedLine(env, ran)
   if (tested !== undefined) console.log(tested)

@@ -92,13 +92,13 @@ export function pickStage(
   return final(`event "${name}" runs every check`)
 }
 
-// The last "Skipwise-Run: style,types" line in the commit message.
+// The last "Skipwise-Run: style,types" line in the commit message; names are
+// split by commas, spaces or both.
 export function parseHint(message: string): string[] | undefined {
   const line = message.split("\n").findLast((l) => /^skipwise-run:/i.test(l))
   if (line === undefined) return undefined
   return line
     .slice(line.indexOf(":") + 1)
-    .split(",")
-    .map((n) => n.trim())
+    .split(/[\s,]+/)
     .filter((n) => n !== "")
 }
