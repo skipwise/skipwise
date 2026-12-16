@@ -9,7 +9,8 @@ on:
 
 jobs:
   # 1. Skipwise decides: one output per check, "true" (run) or "false" (skip),
-  #    and "final", "true" when every check runs.
+  #    and "final", "true" when every check runs (or, with skipOnFinal, a pull
+  #    request skipped only by paths).
   plan:
     runs-on: ubuntu-latest
     outputs:
