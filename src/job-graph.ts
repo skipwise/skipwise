@@ -5,7 +5,7 @@ type Env = Record<string, string | undefined>
 
 type GraphJob = { name: string; needs: string[] }
 
-type RawJob = { id: string; name?: string; needs: string[] }
+type RawJob = { id: string; name?: string; needs: string[]; if?: string }
 
 // The dashboard's limits; past them the field is left out.
 const MAX_JOBS = 200
@@ -80,6 +80,7 @@ function readJobs(text: string): RawJob[] {
     inNeeds = false
     const [, key, value = ""] = /^([\w-]+):(.*)$/.exec(text) ?? []
     if (key === "name") job.name = scalar(value)
+    if (key === "if") job.if = value
     if (key !== "needs") continue
     if (value.trim().startsWith("[")) job.needs = flowList(value)
     else if (/^\s*(#.*)?$/.test(value)) inNeeds = true
@@ -88,17 +89,18 @@ function readJobs(text: string): RawJob[] {
   return jobs
 }
 
-// Each job as GitHub names it, and the jobs it waits for. A name with an
-// expression can't be worked out here, so the job id stands in for it.
+// A name with an expression can't be worked out here, so the job id stands
+// in for it.
+const nameOf = (j: RawJob) =>
+  j.name === undefined || j.name.includes("${{") ? j.id : j.name
+
+// Each job as GitHub names it, and the jobs it waits for.
 export function parseJobGraph(text: string): GraphJob[] {
   const jobs = readJobs(text)
   if (jobs.length === 0 || jobs.length > MAX_JOBS) {
     throw new Error(`${jobs.length} jobs`)
   }
-  const named = jobs.map((j) => ({
-    ...j,
-    name: j.name === undefined || j.name.includes("${{") ? j.id : j.name,
-  }))
+  const named = jobs.map((j) => ({ ...j, name: nameOf(j) }))
   const names = new Map(named.map((j) => [j.id, j.name]))
   return named.map(({ name, ...job }) => {
     const needs = job.needs.map((id) => {
@@ -111,6 +113,19 @@ export function parseJobGraph(text: string): GraphJob[] {
     }
     return { name, needs }
   })
+}
+
+// For each plan output a job's one-line `if:` reads (needs.plan.outputs.x),
+// the jobs that read it: a check that runs as a step of a shared job.
+export function jobsByOutput(text: string): Map<string, string[]> {
+  const byOutput = new Map<string, string[]>()
+  for (const job of readJobs(text)) {
+    const names = (job.if ?? "").matchAll(/\boutputs\.([A-Za-z0-9_-]+)/g)
+    for (const output of new Set([...names].map((m) => m[1] ?? ""))) {
+      byOutput.set(output, [...(byOutput.get(output) ?? []), nameOf(job)])
+    }
+  }
+  return byOutput
 }
 
 // The running workflow, from the checkout when there is one, else from the
@@ -140,14 +155,27 @@ async function workflowText(env: Env, signal: AbortSignal): Promise<string> {
   return response.text()
 }
 
-// Optional: any failure leaves the graph out of the report.
+function attempt<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch {
+    return undefined
+  }
+}
+
+// Optional: any failure leaves the graph out of the report, and checks
+// without a job of their own untimed.
 export async function readJobGraph(
   env: Env,
   signal: AbortSignal
-): Promise<GraphJob[] | undefined> {
-  try {
-    return parseJobGraph(await workflowText(env, signal))
-  } catch {
-    return undefined
+): Promise<{
+  graph?: GraphJob[]
+  byOutput?: Map<string, string[]>
+}> {
+  const text = await workflowText(env, signal).catch(() => undefined)
+  if (text === undefined) return {}
+  return {
+    graph: attempt(() => parseJobGraph(text)),
+    byOutput: attempt(() => jobsByOutput(text)),
   }
 }
