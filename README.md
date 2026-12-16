@@ -202,7 +202,9 @@ style:
 ```
 
 The job still starts and installs whenever one of its steps runs, so a
-check that should save the most time is best as its own job.
+check that should save the most time is best as its own job. Keep the
+job-level `if:` on one line: the dashboard reads it to tell which job ran a
+step's check.
 
 ## The action
 
@@ -281,8 +283,20 @@ gate:
   (`contents: read`). Only job names and `needs` are sent. A job whose
   `name:` uses an expression is sent under its id. Without access, or when
   the file can't be read or has over 200 jobs, the graph is left out.
-- **Job times** come from the job whose name is the check's name; a check
-  without one is sent without times.
+- **Job times** come from, in order:
+  1. the job whose name is the check's name;
+  2. its matrix jobs, `<check> (...)`, sent as one: the worst result, first
+     start to last end, plus `count` (how many jobs) and `runnerMs` (their
+     summed run time);
+  3. the one job whose one-line job-level `if:` reads the check's output
+     (`needs.plan.outputs.<check>`), when the check runs as a step there
+     (see "Steps, not only jobs"). These are that whole job's times, an
+     upper bound for the step, sent with the job's name in `in` (a skipped
+     check gets only `in`). When two jobs read the output, the check is
+     sent without times.
+
+  A check with none of these is sent without times.
+
 - **Never breaks CI:** any error, or no answer within 10 seconds, is a
   warning and the step still passes.
 

@@ -1,18 +1,12 @@
 import { readFileSync } from "node:fs"
 
 import { isRecord } from "./config.ts"
+import { apiJobs, type ApiJob, checkJob } from "./check-jobs.ts"
 import { readJobGraph } from "./job-graph.ts"
 
 type Env = Record<string, string | undefined>
 
-type Job = {
-  conclusion: unknown
-  createdAt: unknown
-  startedAt: unknown
-  completedAt: unknown
-}
-
-type Check = { name: string; decision: string; reason: string; job?: Job }
+type Check = { name: string; decision: string; reason: string }
 
 const AUDIENCE = "skipwise.dev"
 const TIMEOUT_MS = 10_000
@@ -92,10 +86,7 @@ function readPlan(text: string): {
   return { stage: plan.stage, hint: plan.hint, checks }
 }
 
-async function readJobs(
-  env: Env,
-  signal: AbortSignal
-): Promise<Map<string, Job>> {
+async function readJobs(env: Env, signal: AbortSignal): Promise<ApiJob[]> {
   const api = env.GITHUB_API_URL ?? "https://api.github.com"
   const run = `${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
   const response = await call(
@@ -109,19 +100,7 @@ async function readJobs(
       signal,
     }
   )
-  const body: unknown = await response.json()
-  const jobs = new Map<string, Job>()
-  const list = isRecord(body) && Array.isArray(body.jobs) ? body.jobs : []
-  for (const job of list.filter(isRecord)) {
-    if (typeof job.name !== "string" || jobs.has(job.name)) continue
-    jobs.set(job.name, {
-      conclusion: job.conclusion,
-      createdAt: job.created_at,
-      startedAt: job.started_at,
-      completedAt: job.completed_at,
-    })
-  }
-  return jobs
+  return apiJobs(await response.json())
 }
 
 async function oidcToken(env: Env, signal: AbortSignal): Promise<string> {
@@ -162,12 +141,15 @@ function headSha(env: Env): string | undefined {
 async function send(env: Env): Promise<string> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const plan = readPlan(env.INPUT_PLAN ?? "")
-  const [jobs, token, graph] = await Promise.all([
+  const [jobs, token, { graph, byOutput }] = await Promise.all([
     readJobs(env, signal),
     oidcToken(env, signal),
     readJobGraph(env, signal),
   ])
-  const checks = plan.checks.map((c) => ({ ...c, job: jobs.get(c.name) }))
+  const checks = plan.checks.map((c) => ({
+    ...c,
+    job: checkJob(c.name, c.decision === "run", jobs, byOutput),
+  }))
   const body = {
     version: 1,
     runId: Number(env.GITHUB_RUN_ID),
