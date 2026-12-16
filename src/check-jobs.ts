@@ -11,12 +11,15 @@ export type ApiJob = {
 
 /**
  * A check's job as reported: its own job; its matrix jobs merged, with
- * runnerMs their summed run time; or, shared, the one job that runs it as a
- * step (its time is an upper bound for the step).
+ * `count` of them and runnerMs their summed run time; or, shared, the one job
+ * that runs it as a step, named in `in` (its time is an upper bound for the
+ * step).
  */
 export type CheckJob = Omit<ApiJob, "name"> & {
   runnerMs?: number
+  count?: number
   shared?: true
+  in?: string
 }
 
 // Worst first: a merged matrix takes the worst result of its jobs.
@@ -78,6 +81,7 @@ function merge(jobs: ApiJob[]): CheckJob {
       jobs.map((j) => j.completedAt),
       true
     ),
+    count: jobs.length,
   }
   if (ms.every((m) => m >= 0)) merged.runnerMs = ms.reduce((a, b) => a + b)
   return merged
@@ -104,5 +108,7 @@ export function checkJob(
   const [owner] = owners
   if (owner === undefined || owners.length > 1) return undefined
   const shared = jobsNamed(owner, jobs)
-  return shared.length > 0 ? { ...merge(shared), shared: true } : undefined
+  return shared.length > 0
+    ? { ...merge(shared), shared: true, in: owner }
+    : undefined
 }
