@@ -12,7 +12,7 @@ const AUDIENCE = "skipwise.dev"
 const TIMEOUT_MS = 10_000
 
 // Labels, not URLs, in errors: the OIDC request URL carries a token.
-async function call(
+export async function call(
   label: string,
   url: string,
   init: RequestInit
@@ -61,7 +61,7 @@ function isCheck(value: unknown): value is Check {
   )
 }
 
-function readPlan(text: string): {
+export function readPlan(text: string): {
   stage: string
   hint: string[]
   checks: Check[]
@@ -103,7 +103,10 @@ async function readJobs(env: Env, signal: AbortSignal): Promise<ApiJob[]> {
   return apiJobs(await response.json())
 }
 
-async function oidcToken(env: Env, signal: AbortSignal): Promise<string> {
+export async function oidcToken(
+  env: Env,
+  signal: AbortSignal
+): Promise<string> {
   const url = env.ACTIONS_ID_TOKEN_REQUEST_URL
   const token = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
   if (!url || !token) {
@@ -138,6 +141,10 @@ function headSha(env: Env): string | undefined {
   return env.GITHUB_SHA
 }
 
+/** The endpoint input without a trailing slash, or skipwise.dev. */
+export const endpointOf = (env: Env) =>
+  (env.INPUT_ENDPOINT || `https://${AUDIENCE}`).replace(/\/+$/, "")
+
 async function send(env: Env): Promise<string> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const plan = readPlan(env.INPUT_PLAN ?? "")
@@ -162,10 +169,7 @@ async function send(env: Env): Promise<string> {
     checks,
     jobs: graph,
   }
-  const endpoint = (env.INPUT_ENDPOINT || `https://${AUDIENCE}`).replace(
-    /\/+$/,
-    ""
-  )
+  const endpoint = endpointOf(env)
   await call("the Skipwise endpoint", `${endpoint}/api/v1/runs`, {
     method: "POST",
     headers: {

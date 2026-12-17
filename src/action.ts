@@ -7,6 +7,7 @@ import { readChanges } from "./git.ts"
 import { workflowPath } from "./job-graph.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
 import { report } from "./report.ts"
+import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 
 const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
@@ -205,6 +206,8 @@ async function main(): Promise<void> {
   const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
   const tested = testedLine(env, ran)
   if (tested !== undefined) console.log(tested)
+  const live = await sendPlan(env, planJson(result))
+  if (live !== undefined) console.log(live)
 }
 
 if (process.argv[1] === import.meta.filename) {
