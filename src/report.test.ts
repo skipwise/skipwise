@@ -41,15 +41,24 @@ const WORKFLOW = `jobs:
 type Seen = { url: string; auth: string; body: string }
 
 // One local server plays the GitHub API, the OIDC service and the endpoint.
-async function fakeServer(endpointStatus = 201) {
+// firstPage: the jobs on page 1, before JOBS on page 2.
+async function fakeServer(endpointStatus = 201, firstPage?: unknown[]) {
   const seen: Seen[] = []
   const server = createServer(async (req: IncomingMessage, res) => {
     let body = ""
     for await (const chunk of req) body += String(chunk)
     const url = req.url ?? ""
     seen.push({ url, auth: req.headers.authorization ?? "", body })
-    if (url.startsWith("/repos/acme/app/contents/")) {
+    if (
+      url.startsWith("/repos/") &&
+      req.headers.authorization === "Bearer no-jobs"
+    ) {
+      res.statusCode = 403
+      res.end()
+    } else if (url.startsWith("/repos/acme/app/contents/")) {
       res.end(WORKFLOW)
+    } else if (firstPage !== undefined && url.endsWith("&page=1")) {
+      res.end(JSON.stringify({ jobs: firstPage }))
     } else if (url.startsWith("/repos/")) {
       res.end(JSON.stringify(JOBS))
     } else if (url.startsWith("/oidc")) {
@@ -101,7 +110,7 @@ test("report sends the plan with job timings, signed with the OIDC token", async
       ["/api/v1/runs", "Bearer jwt-123"],
       ["/oidc?x=1&audience=skipwise.dev", "Bearer req-token"],
       [
-        "/repos/acme/app/actions/runs/123/attempts/2/jobs?per_page=100",
+        "/repos/acme/app/actions/runs/123/attempts/2/jobs?per_page=100&page=1",
         "Bearer gh-token",
       ],
     ])
@@ -148,7 +157,18 @@ test("errors become warnings, never a failure", async () => {
         /not a Skipwise plan/,
       ],
       [{ ACTIONS_ID_TOKEN_REQUEST_URL: "" }, /id-token: write/],
-      [{ GITHUB_API_URL: "http://127.0.0.1:1" }, /fetch failed/],
+      [
+        { ACTIONS_ID_TOKEN_REQUEST_URL: "http://127.0.0.1:1/x?" },
+        /fetch failed/,
+      ],
+      [
+        { INPUT_ENDPOINT: "https://example.com" },
+        /must be https:\/\/skipwise\.dev/,
+      ],
+      [{ INPUT_ENDPOINT: "https://skipwise.dev.example.com" }, /must be/],
+      [{ INPUT_ENDPOINT: "https://skipwise.dev@example.com" }, /must be/],
+      [{ INPUT_ENDPOINT: "http://skipwise.dev" }, /must be/],
+      [{ INPUT_ENDPOINT: "not a url" }, /Invalid URL/],
     ]
     for (const [extra, message] of cases) {
       const line = await report(env(fake.base, extra))
@@ -179,7 +199,8 @@ test("reasons that could name files or commit text are replaced", async () => {
     ],
     ['check "a" has unknown key "b"', "error, every check runs"],
     ["skipwise error: Error: git failed in /tmp/x", "error, every check runs"],
-    ["needed by build", "needed by build"],
+    ["needed by c0", "needed by c0"],
+    ["needed by build", "needed by another check"],
     ["not in the agent hint", "not in the agent hint"],
     ["changed files missing or empty", "other"],
   ]
@@ -249,6 +270,66 @@ test("the job graph is sent from the checkout, else from the contents API", asyn
 
     writeFileSync(join(workspace, ".github/workflows/ci.yml"), "jobs: {}")
     assert.equal(JSON.parse(await sent()).jobs, undefined)
+  } finally {
+    fake.close()
+  }
+})
+
+test("only check names leave the hint; odd check names are left out", async () => {
+  const fake = await fakeServer()
+  const plan = {
+    ...PLAN,
+    hint: ["types", "types", "free text from a commit", "e2e"],
+    checks: [
+      ...PLAN.checks,
+      { name: "has space", decision: "run", reason: "marked always" },
+      { name: "x".repeat(101), decision: "run", reason: "marked always" },
+    ],
+  }
+  try {
+    await report(env(fake.base, { INPUT_PLAN: JSON.stringify(plan) }))
+    const post = fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
+    const sent: { hint: string[]; checks: { name: string }[] } =
+      JSON.parse(post)
+    assert.deepEqual(sent.hint, ["types", "e2e"])
+    assert.deepEqual(
+      sent.checks.map((c) => c.name),
+      ["types", "e2e"]
+    )
+  } finally {
+    fake.close()
+  }
+})
+
+test("a token that may not read jobs still sends the run, untimed", async () => {
+  const fake = await fakeServer()
+  try {
+    const line = await report(env(fake.base, { INPUT_TOKEN: "no-jobs" }))
+    assert.equal(line, `Skipwise: run reported to ${fake.base}`)
+    const post = fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
+    const sent: { checks: { job?: unknown }[] } = JSON.parse(post)
+    assert.deepEqual(
+      sent.checks.map((c) => c.job),
+      [undefined, undefined]
+    )
+  } finally {
+    fake.close()
+  }
+})
+
+test("the jobs API is read a page at a time, up to 200 jobs", async () => {
+  const filler = Array.from({ length: 100 }, (_, i) => ({ name: `j${i}` }))
+  const fake = await fakeServer(201, filler)
+  try {
+    await report(env(fake.base))
+    const pages = fake.seen.filter((r) => r.url.includes("/jobs?"))
+    assert.deepEqual(
+      pages.map((r) => r.url.slice(r.url.indexOf("?"))),
+      ["?per_page=100&page=1", "?per_page=100&page=2"]
+    )
+    const post = fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
+    const sent: { checks: { job?: unknown }[] } = JSON.parse(post)
+    assert.notEqual(sent.checks[0]?.job, undefined)
   } finally {
     fake.close()
   }

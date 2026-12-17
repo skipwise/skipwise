@@ -1,15 +1,15 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-type Env = Record<string, string | undefined>
+import { type Env, githubGet } from "./github.ts"
 
 type GraphJob = { name: string; needs: string[] }
 
 type RawJob = { id: string; name?: string; needs: string[]; if?: string }
 
 // The dashboard's limits; past them the field is left out.
-const MAX_JOBS = 200
-const MAX_NAME = 100
+export const MAX_JOBS = 200
+export const MAX_NAME = 100
 const MAX_NEEDS = 50
 
 // Only plain and simple quoted scalars: escapes, anchors, aliases, tags,
@@ -94,6 +94,14 @@ function readJobs(text: string): RawJob[] {
 const nameOf = (j: RawJob) =>
   j.name === undefined || j.name.includes("${{") ? j.id : j.name
 
+// The name GitHub gives job `id`, or undefined when there is no such job or
+// its name has an expression.
+export function jobName(text: string, id: string): string | undefined {
+  const job = readJobs(text).find((j) => j.id === id)
+  if (job === undefined || job.name?.includes("${{")) return undefined
+  return job.name ?? job.id
+}
+
 // Each job as GitHub names it, and the jobs it waits for.
 export function parseJobGraph(text: string): GraphJob[] {
   const jobs = readJobs(text)
@@ -115,12 +123,20 @@ export function parseJobGraph(text: string): GraphJob[] {
   })
 }
 
-// For each plan output a job's one-line `if:` reads (needs.plan.outputs.x),
-// the jobs that read it: a check that runs as a step of a shared job.
-export function jobsByOutput(text: string): Map<string, string[]> {
+// For each output of the plan job (id planJob) a job's one-line `if:` reads
+// (needs.plan.outputs.x), the jobs that read it: a check that runs as a step
+// of a shared job. planJob is a job id, so it holds no regex characters.
+export function jobsByOutput(
+  text: string,
+  planJob: string
+): Map<string, string[]> {
   const byOutput = new Map<string, string[]>()
+  const output = new RegExp(
+    String.raw`\bneeds\.${planJob}\.outputs\.([A-Za-z0-9_-]+)`,
+    "g"
+  )
   for (const job of readJobs(text)) {
-    const names = (job.if ?? "").matchAll(/\boutputs\.([A-Za-z0-9_-]+)/g)
+    const names = (job.if ?? "").matchAll(output)
     for (const output of new Set([...names].map((m) => m[1] ?? ""))) {
       byOutput.set(output, [...(byOutput.get(output) ?? []), nameOf(job)])
     }
@@ -145,18 +161,12 @@ async function workflowText(env: Env, signal: AbortSignal): Promise<string> {
   } catch {
     // Not checked out: fetch it.
   }
-  const api = env.GITHUB_API_URL ?? "https://api.github.com"
-  const response = await fetch(
-    `${api}/repos/${env.GITHUB_REPOSITORY}/contents/${path}?ref=${env.GITHUB_WORKFLOW_SHA}`,
-    {
-      headers: {
-        authorization: `Bearer ${env.INPUT_TOKEN ?? ""}`,
-        accept: "application/vnd.github.raw+json",
-      },
-      signal,
-    }
+  const response = await githubGet(
+    env,
+    `/contents/${path}?ref=${env.GITHUB_WORKFLOW_SHA}`,
+    signal,
+    "application/vnd.github.raw+json"
   )
-  if (!response.ok) throw new Error(`contents API ${response.status}`)
   return response.text()
 }
 
@@ -169,10 +179,11 @@ function attempt<T>(read: () => T): T | undefined {
 }
 
 // Optional: any failure leaves the graph out of the report, and checks
-// without a job of their own untimed.
+// without a job of their own untimed (also when the plan job is unknown).
 export async function readJobGraph(
   env: Env,
-  signal: AbortSignal
+  signal: AbortSignal,
+  planJob: string | undefined
 ): Promise<{
   graph?: GraphJob[]
   byOutput?: Map<string, string[]>
@@ -181,6 +192,9 @@ export async function readJobGraph(
   if (text === undefined) return {}
   return {
     graph: attempt(() => parseJobGraph(text)),
-    byOutput: attempt(() => jobsByOutput(text)),
+    byOutput:
+      planJob === undefined
+        ? undefined
+        : attempt(() => jobsByOutput(text, planJob)),
   }
 }

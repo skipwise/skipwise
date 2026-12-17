@@ -88,3 +88,15 @@ test("a dashboard that refuses (an older one: 404) gives one plain line, never a
     fake.close()
   }
 })
+
+test("an endpoint off skipwise.dev gets no token", async () => {
+  const fake = await fakeServer()
+  try {
+    const other = { ...env(fake.base), INPUT_ENDPOINT: "https://example.com" }
+    const line = await sendPlan(other, PLAN)
+    assert.match(line ?? "", /must be https:\/\/skipwise\.dev/)
+    assert.equal(fake.seen.length, 0)
+  } finally {
+    fake.close()
+  }
+})

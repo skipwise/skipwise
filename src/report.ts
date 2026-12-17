@@ -1,15 +1,15 @@
 import { readFileSync } from "node:fs"
 
-import { isRecord } from "./config.ts"
+import { isRecord, OUTPUT_NAME } from "./config.ts"
 import { apiJobs, type ApiJob, checkJob } from "./check-jobs.ts"
-import { readJobGraph } from "./job-graph.ts"
-
-type Env = Record<string, string | undefined>
+import { type Env, errorText, githubGet } from "./github.ts"
+import { MAX_JOBS, MAX_NAME, readJobGraph } from "./job-graph.ts"
 
 type Check = { name: string; decision: string; reason: string }
 
 const AUDIENCE = "skipwise.dev"
 const TIMEOUT_MS = 10_000
+const PAGE = 100
 
 // Labels, not URLs, in errors: the OIDC request URL carries a token.
 export async function call(
@@ -30,11 +30,14 @@ const KEPT_REASONS = new Set([
 ])
 
 // The planner's reasons can name files or echo commit text, so only fixed
-// wording leaves the runner; anything else becomes "other".
-function safeReason(reason: string): string {
+// wording or a check name sent anyway leaves the runner; anything else
+// becomes "other".
+function safeReason(reason: string, names: Set<string>): string {
   if (KEPT_REASONS.has(reason)) return reason
-  // Names a check, which is sent anyway.
-  if (reason.startsWith("needed by ")) return reason
+  if (reason.startsWith("needed by ")) {
+    const need = reason.slice("needed by ".length)
+    return names.has(need) ? reason : "needed by another check"
+  }
   if (/^passed on \S+, no matching files changed since$/.test(reason)) {
     return "passed earlier, no matching files changed since"
   }
@@ -56,13 +59,19 @@ function isCheck(value: unknown): value is Check {
   return (
     isRecord(value) &&
     typeof value.name === "string" &&
-    typeof value.decision === "string" &&
+    (value.decision === "run" || value.decision === "skip") &&
     typeof value.reason === "string"
   )
 }
 
+// A name GitHub can take as an output, up to the dashboard's length. A check
+// with any other name gets no output, so its job always runs.
+const sendable = (name: string) =>
+  OUTPUT_NAME.test(name) && name.length <= MAX_NAME
+
 export function readPlan(text: string): {
   stage: string
+  job?: string
   hint: string[]
   checks: Check[]
 } {
@@ -77,30 +86,37 @@ export function readPlan(text: string): {
   ) {
     throw new Error("the plan input is not a Skipwise plan")
   }
-  // Only these fields are sent, whatever else the input holds.
-  const checks = plan.checks.map(({ name, decision, reason }) => ({
+  const kept = plan.checks.filter((c) => sendable(c.name))
+  const names = new Set(kept.map((c) => c.name))
+  // Only these fields are sent, whatever else the input holds. The hint is
+  // commit-message text, so only the check names in it are kept.
+  const checks = kept.map(({ name, decision, reason }) => ({
     name,
     decision,
-    reason: safeReason(reason),
+    reason: safeReason(reason, names),
   }))
-  return { stage: plan.stage, hint: plan.hint, checks }
+  const hint = [...new Set(plan.hint.filter((h) => names.has(h)))]
+  const job =
+    typeof plan.job === "string" && sendable(plan.job) ? plan.job : undefined
+  return { stage: plan.stage, job, hint, checks }
 }
 
+// Paged up to the job graph's limit.
 async function readJobs(env: Env, signal: AbortSignal): Promise<ApiJob[]> {
-  const api = env.GITHUB_API_URL ?? "https://api.github.com"
-  const run = `${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
-  const response = await call(
-    "the GitHub jobs API",
-    `${api}/repos/${run}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs?per_page=100`,
-    {
-      headers: {
-        authorization: `Bearer ${env.INPUT_TOKEN ?? ""}`,
-        accept: "application/vnd.github+json",
-      },
-      signal,
-    }
-  )
-  return apiJobs(await response.json())
+  const run = `/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs`
+  const jobs: ApiJob[] = []
+  for (let page = 1; page <= MAX_JOBS / PAGE; page++) {
+    const response = await githubGet(
+      env,
+      `${run}?per_page=${PAGE}&page=${page}`,
+      signal
+    )
+    const body: unknown = await response.json()
+    jobs.push(...apiJobs(body))
+    const listed = isRecord(body) && Array.isArray(body.jobs) ? body.jobs : []
+    if (listed.length < PAGE) break
+  }
+  return jobs
 }
 
 export async function oidcToken(
@@ -141,21 +157,42 @@ function headSha(env: Env): string | undefined {
   return env.GITHUB_SHA
 }
 
-/** The endpoint input without a trailing slash, or skipwise.dev. */
-export const endpointOf = (env: Env) =>
-  (env.INPUT_ENDPOINT || `https://${AUDIENCE}`).replace(/\/+$/, "")
+/**
+ * The endpoint input without a trailing slash, or skipwise.dev. The OIDC
+ * token is minted for skipwise.dev, so it only goes over https to
+ * skipwise.dev or a subdomain, or to a local test server; anything else
+ * throws.
+ */
+export function endpointOf(env: Env): string {
+  const endpoint = (env.INPUT_ENDPOINT || `https://${AUDIENCE}`).replace(
+    /\/+$/,
+    ""
+  )
+  const { protocol, hostname } = new URL(endpoint)
+  const local = hostname === "localhost" || hostname === "127.0.0.1"
+  const ours = hostname === AUDIENCE || hostname.endsWith(`.${AUDIENCE}`)
+  if (
+    (protocol === "https:" && (ours || local)) ||
+    (protocol === "http:" && local)
+  ) {
+    return endpoint
+  }
+  throw new Error(`the endpoint must be https://${AUDIENCE} or a subdomain`)
+}
 
 async function send(env: Env): Promise<string> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const endpoint = endpointOf(env)
   const plan = readPlan(env.INPUT_PLAN ?? "")
+  // Job times are optional: a token that may not read jobs sends none.
   const [jobs, token, { graph, byOutput }] = await Promise.all([
-    readJobs(env, signal),
+    readJobs(env, signal).catch(() => undefined),
     oidcToken(env, signal),
-    readJobGraph(env, signal),
+    readJobGraph(env, signal, plan.job),
   ])
   const checks = plan.checks.map((c) => ({
     ...c,
-    job: checkJob(c.name, c.decision === "run", jobs, byOutput),
+    job: jobs && checkJob(c.name, c.decision === "run", jobs, byOutput),
   }))
   const body = {
     version: 1,
@@ -169,7 +206,6 @@ async function send(env: Env): Promise<string> {
     checks,
     jobs: graph,
   }
-  const endpoint = endpointOf(env)
   await call("the Skipwise endpoint", `${endpoint}/api/v1/runs`, {
     method: "POST",
     headers: {
@@ -187,7 +223,6 @@ export async function report(env: Env): Promise<string> {
   try {
     return await send(env)
   } catch (error) {
-    const text = String(error).replaceAll(/[\r\n]+/g, " ")
-    return `::warning::Skipwise could not report this run: ${text}`
+    return `::warning::Skipwise could not report this run: ${errorText(error)}`
   }
 }

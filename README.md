@@ -164,7 +164,9 @@ checks that passed are skipped with a reason like
 - A check is reused only from a job named like it (the same rule as the
   dashboard's job times), or from matrix jobs GitHub names
   `<check> (...)`, like `test (node 22, linux)`; those count only when every
-  one of them passed in that run. The plan job must keep its id as its name.
+  one of them passed in that run. The plan job is found under its `name:`
+  from the workflow file (or its id when it has none); a `name:` with an
+  expression means nothing is reused.
 - Any value other than `true` or `false` makes the config invalid, and every
   check runs.
 
@@ -245,7 +247,11 @@ Two things to keep in your workflow:
   for a final run.
 
 The action also sets a `plan` output: the decisions as one line of JSON. A
-check called `plan` gets no output of its own, so its job always runs.
+check called `plan` gets no output of its own, so its job always runs. It
+holds the reasons as the summary shows them, so changed file names (such as
+`src/a.ts changed`), the `Skipwise-Run:` names as written, and the plan
+job's id. It stays inside your workflow unless you pass it on; the
+dashboard report sends only fixed reasons and check names from it.
 
 ## Dashboard (optional)
 
@@ -271,13 +277,21 @@ gate:
 ```
 
 - **What is sent:** the run's id, attempt, event, ref and
-  head commit SHA, the stage, the hint, and per check its decision, a fixed
-  reason (such as "files changed") and its job's result and start and end
-  times, and the job graph: job names and which job waits for which.
+  head commit SHA, the stage, the hint's names that are checks, and per
+  check its decision, a fixed reason (such as "files changed") and its
+  job's result and start and end times, and the job graph: job names and
+  which job waits for which. A check whose name is not letters, digits, `_`
+  and `-`, or is over 100 characters, is left out (it gets no output, so its
+  job always runs).
 - **What never is:** file names, code, commit messages or tokens. The job
   times come from the GitHub API with the run's own token, which stays in
   your CI; the dashboard checks a short-lived GitHub OIDC token instead,
   which also tells it the repo. Repos without the app are turned away.
+- **Where:** the `endpoint` input, `https://skipwise.dev` by default. The
+  OIDC token is always made for skipwise.dev, so it is only sent over https
+  to skipwise.dev or one of its subdomains (or to `localhost` and
+  `127.0.0.1`, http allowed, for tests); any other endpoint sends nothing,
+  with a warning.
 - **The job graph** comes from the running workflow file, read from the
   checkout or, before checkout, from the GitHub API with the run's token
   (`contents: read`). Only job names and `needs` are sent. A job whose
@@ -289,13 +303,16 @@ gate:
      start to last end, plus `count` (how many jobs) and `runnerMs` (their
      summed run time);
   3. the one job whose one-line job-level `if:` reads the check's output
-     (`needs.plan.outputs.<check>`), when the check runs as a step there
+     from the plan job (`needs.<plan job id>.outputs.<check>`; other jobs'
+     outputs don't count), when the check runs as a step there
      (see "Steps, not only jobs"). These are that whole job's times, an
      upper bound for the step, sent with the job's name in `in` (a skipped
      check gets only `in`). When two jobs read the output, the check is
      sent without times.
 
-  A check with none of these is sent without times.
+  A check with none of these is sent without times, and so is every check
+  when the token may not read the run's jobs (no `actions: read`). Up to 200
+  jobs are read.
 
 - **Never breaks CI:** any error, or no answer within 10 seconds, is a
   warning and the step still passes.
@@ -328,36 +345,12 @@ The planner takes these inputs:
    the local ones it calls. Only these workflows are rule files; when
    missing or empty, every file under `.github/workflows/` is.
 
-It answers `run` or `skip` for every check, with a reason.
-
-### Endpoint
-
-`POST /plan` with a JSON body:
-
-```json
-{
-  "config": { "checks": { "docs": { "paths": ["docs/**"] } } },
-  "changedFiles": ["docs/intro.md"],
-  "hint": ["docs"],
-  "stage": "quick"
-}
-```
-
-Answer (always status 200):
-
-```json
-{
-  "runAll": false,
-  "checks": [{ "name": "docs", "run": true, "reason": "docs/intro.md changed" }]
-}
-```
-
-When everything runs, `runAll` is `true` and `reason` says why. If the body
-cannot be read, `checks` is empty: run every check you have.
+It answers `run` or `skip` for every check, with a reason. When everything
+runs, it says why.
 
 ### Safety rules
 
-1. **Unsure means run.** Bad or missing config, a bad request, or any
+1. **Unsure means run.** Bad or missing config, bad input, or any
    error: every check runs. An unknown check name in the hint is ignored
    with a warning; the final run still runs every check.
 2. **The final stage runs everything**, so nothing skipped reaches `main`,
@@ -376,25 +369,24 @@ too with `skipOnFinal`).
 
 ## Commands
 
-| Command          | What it does                                                     |
-| ---------------- | ---------------------------------------------------------------- |
-| `npm run dev`    | The planner on port 3300 (`PORT=` to change), restarts on change |
-| `npm run ci`     | Type check, lint, unused-code check, format check, tests         |
-| `npm run format` | Fix formatting                                                   |
-| `npm test`       | Tests only                                                       |
+| Command          | What it does                                             |
+| ---------------- | -------------------------------------------------------- |
+| `npm run ci`     | Type check, lint, unused-code check, format check, tests |
+| `npm run format` | Fix formatting                                           |
+| `npm test`       | Tests only                                               |
 
 Node 22.18+ runs the TypeScript files directly; there is no build step.
 
 ## Folders
 
-| Path             | What                                                                                                                                             |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/`           | The planner (`config.ts`, `planner.ts`, `server.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `reuse.ts`, `report.ts`, `job-graph.ts`) |
-| `action.yml`     | The GitHub Action                                                                                                                                |
-| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                  |
-| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                               |
-| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                       |
-| `.skipwise.json` | This repo's own checks                                                                                                                           |
+| Path             | What                                                                                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`) |
+| `action.yml`     | The GitHub Action                                                                                                                                                                 |
+| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                   |
+| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                |
+| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                        |
+| `.skipwise.json` | This repo's own checks                                                                                                                                                            |
 
 ## License
 

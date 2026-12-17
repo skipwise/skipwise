@@ -1,6 +1,5 @@
+import { type Env, errorText } from "./github.ts"
 import { call, endpointOf, oidcToken, readPlan } from "./report.ts"
-
-type Env = Record<string, string | undefined>
 
 const TIMEOUT_MS = 5000
 
@@ -21,9 +20,10 @@ export async function sendPlan(
     return undefined
   try {
     const signal = AbortSignal.timeout(TIMEOUT_MS)
+    const endpoint = endpointOf(env)
     const { stage, checks } = readPlan(planJson)
     const token = await oidcToken(env, signal)
-    await call("the Skipwise endpoint", `${endpointOf(env)}/api/v1/plans`, {
+    await call("the Skipwise endpoint", `${endpoint}/api/v1/plans`, {
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
@@ -40,7 +40,6 @@ export async function sendPlan(
     })
     return undefined
   } catch (error) {
-    const text = String(error).replaceAll(/[\r\n]+/g, " ")
-    return `Skipwise: the live view did not get this plan (${text}); the plan is unchanged.`
+    return `Skipwise: the live view did not get this plan (${errorText(error)}); the plan is unchanged.`
   }
 }

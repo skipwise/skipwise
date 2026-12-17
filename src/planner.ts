@@ -1,6 +1,11 @@
 import { matchesGlob } from "node:path"
 
-import { CONFIG_FILE, type Check, isRecord, parseConfig } from "./config.ts"
+import {
+  CONFIG_FILE,
+  type Check,
+  type ConfigResult,
+  isRecord,
+} from "./config.ts"
 
 type Decision = { name: string; run: boolean; reason: string }
 
@@ -51,7 +56,7 @@ function matches(file: string, pattern: string): boolean {
 }
 
 function cleanPath(file: string): string {
-  return file.replaceAll("\\", "/").replace(/^(\.\/)+/, "")
+  return file.replace(/^(\.\/)+/, "")
 }
 
 // Anything malformed means no reuse, so every check decides as without it.
@@ -173,12 +178,12 @@ function finalAll(
   return { runAll: false, checks: all.checks }
 }
 
-// Takes the raw request body; anything it cannot read runs every check.
-export function plan(input: unknown): Plan {
+// Takes the parsed .skipwise.json and the rest of the input as read; anything
+// it cannot read runs every check.
+export function plan(config: ConfigResult, input: unknown): Plan {
   let names: string[] = []
   try {
     const body = isRecord(input) ? input : {}
-    const config = parseConfig(body.config)
     if (!config.ok) return runAll(config.names, config.reason)
     names = config.checks.map((c) => c.name)
     const passed = config.reusePassed ? readPassed(body.passed) : undefined

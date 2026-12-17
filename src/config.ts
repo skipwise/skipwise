@@ -1,4 +1,10 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
 export const CONFIG_FILE = ".skipwise.json"
+
+// A check name GitHub can take as a step output.
+export const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
 
 export type Check = {
   name: string
@@ -92,4 +98,15 @@ export function parseConfig(raw: unknown): ConfigResult {
     }
   }
   return { ok: true, checks, skipOnFinal, reusePassed, ruleFiles }
+}
+
+// .skipwise.json in the checkout, parsed; a file that cannot be read is an
+// invalid config, so every check runs.
+export function readConfig(cwd: string): ConfigResult {
+  try {
+    return parseConfig(JSON.parse(readFileSync(join(cwd, CONFIG_FILE), "utf8")))
+  } catch (error) {
+    const reason = `${CONFIG_FILE} could not be read: ${String(error)}`
+    return { ok: false, reason, names: [] }
+  }
 }

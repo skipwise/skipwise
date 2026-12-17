@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 
-import { decideRun } from "./action.ts"
+import { decideRun, readRun } from "./action.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { git } from "./test-repo.ts"
 
@@ -38,16 +38,23 @@ function merge(repo: string, base: string, head: string): string {
 // (this run, M1). The clone is a depth-1 checkout of M1, like
 // actions/checkout makes.
 function repo({
+  first = { "test/a.ts": "2" },
   next = { "test/a.ts": "3" },
   baseMoves = false,
-}: { next?: Record<string, string>; baseMoves?: boolean } = {}) {
+  planName = "",
+}: {
+  first?: Record<string, string>
+  next?: Record<string, string>
+  baseMoves?: boolean
+  planName?: string
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), "skipwise-"))
   const origin = join(root, "origin")
   git(root, "init", "--quiet", "-b", "main", origin)
   git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
   const base = commit(origin, { "test/a.ts": "1", "docs/a.md": "1" }, "base")
   git(origin, "checkout", "--quiet", "-b", "fix")
-  const h0 = commit(origin, { "test/a.ts": "2" }, "fix one")
+  const h0 = commit(origin, first, "fix one")
   const h1 = commit(origin, next, "fix two")
   const m0 = merge(origin, base, h0)
   let base1 = base
@@ -62,6 +69,12 @@ function repo({
   git(clone, "fetch", "--quiet", "--depth=1", "origin", m1)
   git(clone, "checkout", "--quiet", "--detach", m1)
   writeFileSync(join(clone, ".skipwise.json"), JSON.stringify(CONFIG))
+  const name = planName === "" ? "" : `\n    name: ${planName}`
+  mkdirSync(join(clone, ".github/workflows"), { recursive: true })
+  writeFileSync(
+    join(clone, ".github/workflows/ci.yml"),
+    `jobs:\n  plan:${name}\n    runs-on: ubuntu-latest\n`
+  )
   return { root, clone, h0, h1, m0, m1 }
 }
 
@@ -143,7 +156,7 @@ async function passedWith(r: ReturnType<typeof repo>, api: Api) {
   const fake = await fakeApi(api)
   try {
     return {
-      passed: await findPassed(env(r, fake.url), r.clone),
+      passed: await findPassed(readRun(env(r, fake.url), r.clone)),
       seen: fake.seen,
     }
   } finally {
@@ -159,7 +172,7 @@ test("a check that passed earlier is reused; one whose files changed reruns", as
     docs: { commit: r.h0, files: ["test/a.ts"] },
   })
   assert.equal(seen.length, 4)
-  const result = decideRun(env(r, ""), r.clone, passed)
+  const result = decideRun(readRun(env(r, ""), r.clone), passed)
   assert.equal(result.final, true)
   assert.deepEqual(
     result.plan.checks.map((c) => [c.name, c.run, c.reason]),
@@ -195,11 +208,45 @@ test("matrix jobs count for their check only when all of them passed", async () 
 test("a rule file changed since the pass runs everything", async () => {
   const r = repo({ next: { ".github/workflows/ci.yml": "x" } })
   const { passed } = await passedWith(r, earlier(r))
-  const result = decideRun(env(r, ""), r.clone, passed)
+  const result = decideRun(readRun(env(r, ""), r.clone), passed)
   assert.deepEqual(
     result.plan.checks.map((c) => c.run),
     [true, true]
   )
+})
+
+test("a workflow edited earlier in the pull request reuses nothing", async () => {
+  const r = repo({
+    first: { "test/a.ts": "2", ".github/workflows/ci.yml": "x" },
+  })
+  const { passed } = await passedWith(r, earlier(r))
+  assert.deepEqual(Object.keys(passed ?? {}), ["test", "docs"])
+  const result = decideRun(readRun(env(r, ""), r.clone), passed)
+  assert.deepEqual(
+    result.plan.checks.map((c) => [c.run, c.reason]),
+    [
+      [true, "final stage runs every check"],
+      [true, "final stage runs every check"],
+    ]
+  )
+})
+
+test("a plan job with a name: is found by that name", async () => {
+  const named = (r: ReturnType<typeof repo>): Api => ({
+    ...earlier(r),
+    jobs: [
+      { id: 101, name: "Plan the run", conclusion: "success" },
+      ...(earlier(r).jobs ?? []).slice(1),
+    ],
+  })
+  const r = repo({ planName: "Plan the run" })
+  const { passed } = await passedWith(r, named(r))
+  assert.deepEqual(Object.keys(passed ?? {}), ["test", "docs"])
+  const plain = repo()
+  assert.deepEqual((await passedWith(plain, named(plain))).passed, {})
+  const expression = repo({ planName: "Plan ${{ github.ref }}" })
+  const unread = await passedWith(expression, named(expression))
+  assert.deepEqual([unread.passed, unread.seen], [undefined, []])
 })
 
 test("nothing is reused when it cannot be compared", async () => {
@@ -263,7 +310,7 @@ test("API errors, other events and reusePassed off read nothing", async () => {
   const fake = await fakeApi(earlier(r))
   try {
     const push = { ...env(r, fake.url), GITHUB_EVENT_NAME: "push" }
-    assert.equal(await findPassed(push, r.clone), undefined)
+    assert.equal(await findPassed(readRun(push, r.clone)), undefined)
     assert.deepEqual(fake.seen, [])
   } finally {
     fake.close()
@@ -272,13 +319,15 @@ test("API errors, other events and reusePassed off read nothing", async () => {
 
 test("the tested line names the pull request, merge commit and checks run", () => {
   const r = repo()
-  const line = testedLine(env(r, ""), ["test"])
+  const line = testedLine(readRun(env(r, ""), r.clone), ["test"])
   assert.equal(
     line,
     `Skipwise-Tested: {"pr":7,"merge":"${r.m1}","ran":["test"]}`
   )
   assert.equal(
-    testedLine({ ...env(r, ""), GITHUB_EVENT_NAME: "push" }, ["test"]),
+    testedLine(readRun({ ...env(r, ""), GITHUB_EVENT_NAME: "push" }, r.clone), [
+      "test",
+    ]),
     undefined
   )
 })

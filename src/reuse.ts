@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { CONFIG_FILE, isRecord, parseConfig } from "./config.ts"
+import { isRecord } from "./config.ts"
 import { SHA } from "./event.ts"
 import { changedFiles, git } from "./git.ts"
-
-type Env = Record<string, string | undefined>
+import { errorText, githubGet, type Run } from "./github.ts"
+import { jobName, workflowPath } from "./job-graph.ts"
 
 type Passed = Record<string, { commit: string; files: string[] }>
 
@@ -22,10 +22,7 @@ const MAX_RUNS = 10
 const MAX_COMMITS = 100
 const TIMEOUT_MS = 10_000
 
-function readPr(env: Env): Pr | undefined {
-  const event: unknown = JSON.parse(
-    readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8")
-  )
+function readPr(event: unknown): Pr | undefined {
   const pr = isRecord(event) ? event.pull_request : undefined
   const head = isRecord(pr) ? pr.head : undefined
   if (!isRecord(pr) || typeof pr.number !== "number" || !isRecord(head)) {
@@ -36,16 +33,15 @@ function readPr(env: Env): Pr | undefined {
 }
 
 // The log line a later run reads; only pull request runs print it.
-export function testedLine(env: Env, ran: string[]): string | undefined {
+export function testedLine(
+  { env, event }: Run,
+  ran: string[]
+): string | undefined {
   if (env.GITHUB_EVENT_NAME !== "pull_request") return undefined
-  try {
-    const pr = readPr(env)
-    if (pr === undefined || !SHA.test(env.GITHUB_SHA ?? "")) return undefined
-    const tested: Tested = { pr: pr.number, merge: env.GITHUB_SHA ?? "", ran }
-    return `${TESTED}${JSON.stringify(tested)}`
-  } catch {
-    return undefined
-  }
+  const pr = readPr(event)
+  if (pr === undefined || !SHA.test(env.GITHUB_SHA ?? "")) return undefined
+  const tested: Tested = { pr: pr.number, merge: env.GITHUB_SHA ?? "", ran }
+  return `${TESTED}${JSON.stringify(tested)}`
 }
 
 function readTested(log: string): Tested | undefined {
@@ -63,23 +59,6 @@ function readTested(log: string): Tested | undefined {
     return undefined
   }
   return { pr: raw.pr, merge: raw.merge, ran: raw.ran }
-}
-
-function api(env: Env, signal: AbortSignal) {
-  const root = `${env.GITHUB_API_URL ?? "https://api.github.com"}/repos/${env.GITHUB_REPOSITORY}`
-  return async (path: string): Promise<Response> => {
-    const response = await fetch(`${root}${path}`, {
-      headers: {
-        authorization: `Bearer ${env.INPUT_TOKEN ?? ""}`,
-        accept: "application/vnd.github+json",
-      },
-      signal,
-    })
-    if (!response.ok) {
-      throw new Error(`the GitHub API answered ${response.status}`)
-    }
-    return response
-  }
 }
 
 function records(value: unknown): Record<string, unknown>[] {
@@ -138,16 +117,29 @@ function changedSince(
   }
 }
 
+// The plan job as the jobs API names it: GITHUB_JOB is the job's id, and a
+// job with `name:` is listed under that name.
+function planJobName({ env, cwd }: Run): string {
+  const path = workflowPath(env)
+  const text = path && readFileSync(join(cwd, path), "utf8")
+  const name = text && jobName(text, env.GITHUB_JOB ?? "")
+  if (!name) throw new Error("the plan job's name could not be read")
+  return name
+}
+
 // Newest run first; per check, the newest run that has a result decides.
-async function search(env: Env, cwd: string, names: string[]): Promise<Passed> {
-  const pr = readPr(env)
+async function search(run: Run, names: string[]): Promise<Passed> {
+  const { env, cwd } = run
+  const pr = readPr(run.event)
   const workflow = /\/([^/@]+)@/.exec(env.GITHUB_WORKFLOW_REF ?? "")?.[1]
   const sha = env.GITHUB_SHA ?? ""
   if (pr === undefined || workflow === undefined || !SHA.test(sha)) {
     throw new Error("this run's pull request or workflow could not be read")
   }
+  const planName = planJobName(run)
   const current = { sha, base: parents(cwd, sha)[0] }
-  const get = api(env, AbortSignal.timeout(TIMEOUT_MS))
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const get = (path: string) => githubGet(env, path, signal)
   const [runsBody, commitsBody]: unknown[] = await Promise.all([
     get(
       `/actions/workflows/${encodeURIComponent(workflow)}/runs?event=pull_request&branch=${encodeURIComponent(pr.headRef)}&per_page=${MAX_RUNS}`
@@ -166,15 +158,20 @@ async function search(env: Env, cwd: string, names: string[]): Promise<Passed> {
       isRecord(r.head_repository) &&
       r.head_repository.id === pr.headRepo
   )
+  // Every candidate's jobs at once; logs and git only for the runs walked.
+  const jobLists = await Promise.all(
+    runs.map((r) =>
+      get(`/actions/runs/${String(r.id)}/jobs?filter=latest&per_page=100`)
+        .then((response) => response.json())
+        .then((body: unknown) => records(isRecord(body) ? body.jobs : []))
+    )
+  )
   const pending = new Set(names)
   const passed: [string, Passed[string]][] = []
-  for (const run of runs) {
+  for (const [i, run] of runs.entries()) {
     if (pending.size === 0) break
-    const jobsBody: unknown = await get(
-      `/actions/runs/${String(run.id)}/jobs?filter=latest&per_page=100`
-    ).then((r) => r.json())
-    const jobs = records(isRecord(jobsBody) ? jobsBody.jobs : [])
-    const plan = jobs.find((j) => j.name === env.GITHUB_JOB)
+    const jobs = jobLists[i] ?? []
+    const plan = jobs.find((j) => j.name === planName)
     if (plan === undefined) continue
     const green: string[] = []
     for (const name of pending) {
@@ -211,21 +208,17 @@ async function search(env: Env, cwd: string, names: string[]): Promise<Passed> {
 
 // Earlier passes on this pull request, read with the job's own token. Only
 // with "reusePassed": true; any error means nothing is reused.
-export async function findPassed(
-  env: Env,
-  cwd: string
-): Promise<Passed | undefined> {
-  if (env.GITHUB_EVENT_NAME !== "pull_request") return undefined
+export async function findPassed(run: Run): Promise<Passed | undefined> {
+  const { config } = run
+  if (run.env.GITHUB_EVENT_NAME !== "pull_request") return undefined
+  if (!config.ok || !config.reusePassed) return undefined
   try {
-    const config = parseConfig(
-      JSON.parse(readFileSync(join(cwd, CONFIG_FILE), "utf8"))
+    return await search(
+      run,
+      config.checks.map((c) => c.name)
     )
-    if (!config.ok || !config.reusePassed) return undefined
-    const names = config.checks.map((c) => c.name)
-    return await search(env, cwd, names)
   } catch (error) {
-    const text = String(error).replaceAll(/[\r\n]+/g, " ")
-    console.log(`Skipwise reuses no earlier passes: ${text}`)
+    console.log(`Skipwise reuses no earlier passes: ${errorText(error)}`)
     return undefined
   }
 }

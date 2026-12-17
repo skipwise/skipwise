@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { decideRun, outputs, summary } from "./action.ts"
+import { decideRun, outputs, readRun, summary } from "./action.ts"
 import { shallowRepo } from "./test-repo.ts"
 
 const CONFIG = {
@@ -57,7 +57,7 @@ function setup(
 
 test("pull request with a Skipwise-Run line plans from the diff and hint", () => {
   const { clone, env } = setup()
-  const result = decideRun(env, clone)
+  const result = decideRun(readRun(env, clone))
   assert.equal(result.why, "pull request with a Skipwise-Run line")
   assert.equal(result.final, false)
   assert.deepEqual(
@@ -81,7 +81,7 @@ test("the commit line, not draft status, picks quick or final", () => {
   ]
   for (const [name, event, message, final] of cases) {
     const { clone, env } = setup(CONFIG, undefined, { event, message, name })
-    const result = decideRun(env, clone)
+    const result = decideRun(readRun(env, clone))
     assert.equal(result.final, final, `${name} ${message}`)
     assert.equal(result.plan.runAll, final)
   }
@@ -90,7 +90,7 @@ test("the commit line, not draft status, picks quick or final", () => {
 test("skipOnFinal: a final run skips by paths and stays final", () => {
   const config = { ...CONFIG, skipOnFinal: true }
   const { clone, env } = setup(config, undefined, { message: "second" })
-  const result = decideRun(env, clone)
+  const result = decideRun(readRun(env, clone))
   assert.equal(result.final, true)
   assert.equal(result.why, "no Skipwise-Run line in the head commit")
   assert.deepEqual(
@@ -105,14 +105,14 @@ test("skipOnFinal: a final run skips by paths and stays final", () => {
   for (const branch of ["main", "fix"]) {
     const event = { event: push(branch), message: "second", name: "push" }
     const pushed = setup(config, undefined, event)
-    assert.equal(decideRun(pushed.env, pushed.clone).plan.runAll, true)
+    assert.equal(decideRun(readRun(pushed.env, pushed.clone)).plan.runAll, true)
   }
 })
 
 test("outputs end with final, and a check named final makes all run", () => {
   const repo = setup()
-  const quick = decideRun(repo.env, repo.clone)
-  const lines = outputs(quick).split("\n")
+  const quick = decideRun(readRun(repo.env, repo.clone))
+  const lines = outputs(quick, "plan").split("\n")
   assert.deepEqual(lines.slice(0, 3), [
     "style=false",
     "docs=true",
@@ -120,6 +120,7 @@ test("outputs end with final, and a check named final makes all run", () => {
   ])
   assert.deepEqual(JSON.parse(lines[3]?.slice("plan=".length) ?? ""), {
     stage: "quick",
+    job: "plan",
     hint: ["docs"],
     checks: [
       { name: "style", decision: "skip", reason: "not in the agent hint" },
@@ -130,7 +131,7 @@ test("outputs end with final, and a check named final makes all run", () => {
   assert.deepEqual(lines.slice(4), ["final=false", ""])
   const config = { checks: { ...CONFIG.checks, final: { paths: ["*.txt"] } } }
   const { clone, env } = setup(config)
-  const result = decideRun(env, clone)
+  const result = decideRun(readRun(env, clone))
   assert.equal(result.final, true)
   assert.match(result.why, /"final" is reserved/)
   const text = outputs(result)
@@ -154,7 +155,7 @@ function workflows(ci: string | undefined, ref = WORKFLOW_REF) {
     GITHUB_REPOSITORY: "acme/app",
     GITHUB_WORKFLOW_REF: ref,
   }
-  return decideRun(full, clone).plan
+  return decideRun(readRun(full, clone)).plan
 }
 
 const WORKFLOW_REF = "acme/app/.github/workflows/ci.yml@refs/pull/1/merge"
@@ -187,7 +188,7 @@ test("an edit to a workflow it calls, or an unknown workflow, runs everything", 
 test("unknown Skipwise-Run names show as a warning in the summary", () => {
   const message = "second\n\nSkipwise-Run: docs nope,  style"
   const { clone, env } = setup(CONFIG, undefined, { message })
-  const result = decideRun(env, clone)
+  const result = decideRun(readRun(env, clone))
   assert.deepEqual(result.plan.ignored, ["nope"])
   assert.deepEqual(
     result.plan.checks.map((c) => c.run),
@@ -209,7 +210,7 @@ test("unknown Skipwise-Run names show as a warning in the summary", () => {
 
 test("fail open: a missing config runs every job", () => {
   const { clone, env } = setup(null)
-  const result = decideRun(env, clone)
+  const result = decideRun(readRun(env, clone))
   assert.equal(result.plan.runAll, true)
   assert.deepEqual(result.plan.checks, [])
   assert.equal(result.final, true)
@@ -218,7 +219,7 @@ test("fail open: a missing config runs every job", () => {
 
 test("fail open: a git error runs every check", () => {
   const { clone, env } = setup(CONFIG, "d".repeat(40))
-  const result = decideRun(env, clone)
+  const result = decideRun(readRun(env, clone))
   assert.equal(result.plan.runAll, true)
   assert.match(result.plan.reason ?? "", /skipwise error/)
   assert.equal(result.final, true)
@@ -230,7 +231,9 @@ test("fail open: a git error runs every check", () => {
 
 test("fail open: an unreadable event runs every check", () => {
   const { clone, env } = setup()
-  const result = decideRun({ ...env, GITHUB_EVENT_PATH: "/nope" }, clone)
+  const result = decideRun(
+    readRun({ ...env, GITHUB_EVENT_PATH: "/nope" }, clone)
+  )
   assert.equal(result.plan.runAll, true)
   assert.equal(result.plan.checks.length, 3)
 })

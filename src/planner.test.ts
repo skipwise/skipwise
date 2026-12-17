@@ -1,7 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { type Plan, plan } from "./planner.ts"
+import { parseConfig } from "./config.ts"
+import { type Plan, plan as planWith } from "./planner.ts"
+
+// The action parses .skipwise.json once; these tests hand it in raw.
+const plan = (input: Record<string, unknown>) =>
+  planWith(parseConfig(input.config), input)
 
 const CONFIG = {
   checks: {
@@ -149,7 +154,6 @@ test("changes to CI files or the Skipwise config run everything", () => {
     ".github/actions/setup/action.yml",
     ".skipwise.json",
     "./.skipwise.json",
-    ".github\\workflows\\ci.yml",
   ]) {
     assertAllRun(plan(quick(["docs/a.md", file], ["docs"])), /CI or Skipwise/)
   }
@@ -230,6 +234,10 @@ test("dotfiles and dot folders match patterns like any other file", () => {
   ])
   assert.deepEqual(runs(plan(quick([".notes.md"]))), ["style", "security"])
   assert.deepEqual(runs(plan(quick(["docs/.hidden"]))), ["docs", "security"])
+})
+
+test("a backslash is part of a file name, not a folder separator", () => {
+  assert.deepEqual(runs(plan(quick(["docs\\a.md"]))), ["style", "security"])
 })
 
 const NEEDS = {
