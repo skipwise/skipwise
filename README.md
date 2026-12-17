@@ -299,6 +299,14 @@ gate:
 
 - **Never breaks CI:** any error, or no answer within 10 seconds, is a
   warning and the step still passes.
+- **What runs next:** when the plan job also has
+  `permissions: { id-token: write }`, the plan step sends its decisions
+  right after deciding, so the dashboard's live view shows which checks are
+  up next and which are skipped, and why. It sends the run's id and
+  attempt, the stage, and per check its name, decision and fixed reason,
+  nothing else. Without that permission nothing is sent. It is best effort:
+  any error, or no answer within 5 seconds, is one plain log line and the
+  plan is unchanged.
 
 ## Planning a run
 
