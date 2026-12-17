@@ -31,13 +31,15 @@ const WORKFLOW = `jobs:
         run: npm run format
   e2e:
     if: needs.plan.outputs.tests != 'false'
+  deploy:
+    if: needs.build.outputs.types == 'ready'
   gate:
     if: always()
 `
 
-test("a job's if names the plan outputs that start it", () => {
+test("a job's if names the plan outputs that start it; other jobs' outputs do not count", () => {
   assert.deepEqual(
-    [...jobsByOutput(WORKFLOW)],
+    [...jobsByOutput(WORKFLOW, "plan")],
     [
       ["types", ["types"]],
       ["format", ["style"]],
@@ -47,7 +49,7 @@ test("a job's if names the plan outputs that start it", () => {
 })
 
 test("own job, matrix jobs merged, shared job, or none", () => {
-  const byOutput = jobsByOutput(WORKFLOW)
+  const byOutput = jobsByOutput(WORKFLOW, "plan")
   assert.deepEqual(checkJob("types", true, JOBS, byOutput), {
     conclusion: "success",
     createdAt: "2026-12-15T10:00:00Z",

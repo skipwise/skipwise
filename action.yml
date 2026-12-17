@@ -9,7 +9,7 @@ inputs:
     description: Report mode. The plan job's plan output.
     default: ""
   endpoint:
-    description: Report mode. Where to send the run.
+    description: Report mode. Where to send the run; https on skipwise.dev or a subdomain (http only for localhost tests), else nothing is sent.
     default: https://skipwise.dev
   token:
     description: Reads this run's job timings (report mode) or, with reusePassed, earlier runs of the pull request; never sent anywhere.

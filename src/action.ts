@@ -1,20 +1,18 @@
 import { appendFileSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { CONFIG_FILE, parseConfig } from "./config.ts"
+import { OUTPUT_NAME, readConfig } from "./config.ts"
 import { parseHint, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
+import { type Env, errorText, type Run } from "./github.ts"
 import { workflowPath } from "./job-graph.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
 import { report } from "./report.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 
-const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
 const LOCAL_WORKFLOW =
   /^[\t -]*uses:\s*["']?\.\/(\.github\/workflows\/[^\s"'#@]+)/gm
-
-type Env = Record<string, string | undefined>
 
 // final: every check runs because of the stage or an error, or a pull request
 // skips by paths with skipOnFinal, so the gate may turn green. A quick run is
@@ -27,8 +25,14 @@ export type ActionResult = {
   hint?: string[]
 }
 
-function readJson(path: string): unknown {
-  return JSON.parse(readFileSync(path, "utf8"))
+export function readRun(env: Env, cwd: string): Run {
+  let event: unknown
+  try {
+    event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"))
+  } catch {
+    // No event: pickStage runs every check.
+  }
+  return { env, cwd, event, config: readConfig(cwd) }
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -55,12 +59,9 @@ function workflowFiles(env: Env, cwd: string): string[] | undefined {
 }
 
 function planRun(
-  config: unknown,
-  env: Env,
-  cwd: string,
+  { env, cwd, event, config }: Run,
   passed: unknown
 ): ActionResult {
-  const event = readJson(env.GITHUB_EVENT_PATH ?? "")
   const stage = pickStage(
     env.GITHUB_EVENT_NAME ?? "",
     event,
@@ -82,8 +83,7 @@ function planRun(
     return {
       why,
       final: true,
-      plan: plan({
-        config,
+      plan: plan(config, {
         stage: "final",
         changedFiles,
         passed,
@@ -94,8 +94,7 @@ function planRun(
   return {
     why: `${stage.why} with a Skipwise-Run line`,
     final: false,
-    plan: plan({
-      config,
+    plan: plan(config, {
       stage: "quick",
       changedFiles: changes.files,
       hint,
@@ -109,27 +108,16 @@ function planRun(
 // Every failure runs every check: unknown names leave the outputs empty, and
 // the workflow treats an empty output as "run". passed: earlier passes on this
 // pull request, from findPassed.
-export function decideRun(
-  env: Env,
-  cwd: string,
-  passed?: unknown
-): ActionResult {
-  let config: unknown
-  try {
-    config = readJson(join(cwd, CONFIG_FILE))
-  } catch (error) {
-    const reason = `${CONFIG_FILE} could not be read: ${String(error)}`
-    return { why: reason, final: true, plan: runAll([], reason) }
-  }
-  const parsed = parseConfig(config)
-  if (!parsed.ok) {
-    const { reason, names } = parsed
+export function decideRun(run: Run, passed?: unknown): ActionResult {
+  const { config } = run
+  if (!config.ok) {
+    const { reason, names } = config
     return { why: reason, final: true, plan: runAll(names, reason) }
   }
   try {
-    return planRun(config, env, cwd, passed)
+    return planRun(run, passed)
   } catch (error) {
-    const names = parsed.checks.map((c) => c.name)
+    const names = config.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
     return { why: reason, final: true, plan: runAll(names, reason) }
   }
@@ -165,10 +153,15 @@ export function summary(result: ActionResult): string {
   return `${lines.join("\n")}\n`
 }
 
-// The decisions as one line of JSON, for report mode in the gate job.
-function planJson({ final, plan: result, hint = [] }: ActionResult): string {
+// The decisions as one line of JSON, for report mode in the gate job. job:
+// the plan job's id, so the gate can tell which job outputs are the plan's.
+function planJson(
+  { final, plan: result, hint = [] }: ActionResult,
+  job?: string
+): string {
   return JSON.stringify({
     stage: final ? "final" : "quick",
+    job,
     hint,
     checks: result.checks.map((c) => ({
       name: c.name,
@@ -180,13 +173,13 @@ function planJson({ final, plan: result, hint = [] }: ActionResult): string {
 
 // A name GitHub cannot take as an output is left out, so its job runs. A
 // check named "final" only appears in an invalid config, where final is true.
-export function outputs(result: ActionResult): string {
+export function outputs(result: ActionResult, job?: string): string {
   const lines = result.plan.checks
     .filter(
       (c) => OUTPUT_NAME.test(c.name) && c.name !== "final" && c.name !== "plan"
     )
     .map((c) => `${c.name}=${c.run}\n`)
-  return `${lines.join("")}plan=${planJson(result)}\nfinal=${result.final}\n`
+  return `${lines.join("")}plan=${planJson(result, job)}\nfinal=${result.final}\n`
 }
 
 async function main(): Promise<void> {
@@ -195,18 +188,19 @@ async function main(): Promise<void> {
     console.log(await report(env))
     return
   }
-  const cwd = env.GITHUB_WORKSPACE ?? process.cwd()
-  const result = decideRun(env, cwd, await findPassed(env, cwd))
+  const run = readRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
+  const result = decideRun(run, await findPassed(run))
   const text = summary(result)
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
+  const job = env.GITHUB_JOB
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result, job))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
   const ignored = ignoredText(result)
   if (ignored !== undefined) console.log(`::warning::${ignored}`)
   const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
-  const tested = testedLine(env, ran)
+  const tested = testedLine(run, ran)
   if (tested !== undefined) console.log(tested)
-  const live = await sendPlan(env, planJson(result))
+  const live = await sendPlan(env, planJson(result, job))
   if (live !== undefined) console.log(live)
 }
 
@@ -215,7 +209,7 @@ if (process.argv[1] === import.meta.filename) {
     await main()
   } catch (error) {
     console.log(
-      `::warning::Skipwise failed, so every check runs: ${String(error)}`
+      `::warning::Skipwise failed, so every check runs: ${errorText(error)}`
     )
   }
 }

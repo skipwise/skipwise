@@ -6,8 +6,6 @@ gate check that turns green only after everything has run on the final
 commit. Nothing skipped ever reaches `main` untested.
 Node + TypeScript (run directly by Node, no build step).
 
-@../CLAUDE.local.md
-
 **Design philosophy:** one job, done safely · fail open (unsure = run it) ·
 setup in 5 minutes · YAGNI.
 
@@ -17,7 +15,8 @@ setup in 5 minutes · YAGNI.
 
 | Need                                   | Go to                                          |
 | -------------------------------------- | ---------------------------------------------- |
-| The planner service                    | `src/server.ts`                                |
+| The planner                            | `src/planner.ts`                               |
+| The GitHub Action                      | `action.yml`, `src/action.ts`                  |
 | Supply-chain checks                    | `scripts/release-age.mjs`, `scripts/audit.mjs` |
 | Decisions so far (name, license, plan) | auto memory                                    |
 
@@ -58,8 +57,9 @@ or "none". Skip it for trivial 1-2 file changes.
 ## 3. YAGNI (STRICT)
 
 Build only what the current task uses. No optional settings "for
-flexibility", no helpers called once, no abstractions for one use. Not yet
-built on purpose: database, dashboard, GitHub App, CLI, cloud version,
+flexibility", no helpers called once, no abstractions for one use. The
+dashboard, GitHub App and their database live outside this repo; here only
+the action's side of them (report mode). Not built on purpose: a CLI and
 licensing checks — don't add them until the build plan reaches them.
 
 ## 4. Code
@@ -91,7 +91,6 @@ Change the structure (folders, scripts, config format, commands) → update
 ## 7. Build & test
 
 ```bash
-npm run dev          # the planner on :3300 (restarts on change), PORT= to change
 npm run ci           # typecheck + lint + knip + format:check + test — CI runs it on every PR
 npm run format       # fix formatting
 npm test             # node --test on src/**/*.test.ts and scripts/*.test.ts
