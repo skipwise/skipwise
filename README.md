@@ -20,8 +20,9 @@ Status: early (v1).
    `if: ${{ !cancelled() && !failure() && needs.plan.outputs.<check> != 'false' }}`.
 3. **Add a `gate` job** with `needs:` on every job and `if: always()`. It
    turns red if any job that ran failed or was cancelled, or if the run was
-   quick (the plan job's `final` output is not `true`); green otherwise.
-   Make it the one required check if your GitHub plan allows it.
+   quick; green otherwise. Its last step, `skipwise/skipwise/gate@v1`, reads
+   the plan job's `plan` output. Make it the one required check if your
+   GitHub plan allows it.
 
 [`examples/workflow.yml`](examples/workflow.yml) is the whole setup, ready
 to copy. No server, no token, no GitHub App (the optional
@@ -171,11 +172,12 @@ checks that passed are skipped with a reason like
   check runs.
 
 **Permissions:** the plan job reads earlier runs, their jobs and the plan
-job's log with the run's own token, which never leaves your CI. Give it:
+job's log with the run's own token, which never leaves your CI, and cancels
+older runs (see below). Give it:
 
 ```yaml
 plan:
-  permissions: { contents: read, actions: read, pull-requests: read }
+  permissions: { contents: read, actions: write, pull-requests: read }
 ```
 
 Each plan run on a pull request prints one line to its log,
@@ -185,6 +187,32 @@ setting is on.
 
 **Risk:** like `skipOnFinal`, it trusts your `paths`. A check whose `paths`
 miss a file it really depends on is not rerun when that file changes.
+
+#### Keep work when the agent pushes again
+
+With `reusePassed`, a new push doesn't restart a check whose files it
+didn't touch. For example: a 15-minute `test` matrix is running in run 11
+when the agent pushes a docs fix. Run 12 runs `docs`, skips `test` with
+`running in run 11 on abc1234, no matching files changed since`, and its
+gate waits for run 11's `test`.
+
+- **Remove `cancel-in-progress`** from the workflow's `concurrency:` (or
+  the whole block). Skipwise's plan job cancels older runs of the pull
+  request itself, keeping only the ones still running a check it takes.
+- **The gate waits** with `skipwise/skipwise/gate@v1` (see
+  [`examples/workflow.yml`](examples/workflow.yml)). It reads the older
+  run's jobs every 30 seconds and turns green only when every job of the
+  check, matrix ones included, passed there and this run is a full run. A
+  fail there is a fail here; a cancel says to re-run all jobs. It needs
+  `actions: read` and a `timeout-minutes` that covers your longest check. It
+  can run on a small or separate runner label, so it doesn't take a slot
+  from heavy jobs (`ubuntu-slim` stops jobs at 15 minutes).
+- **Same rule as reuse:** only runs of the same pull request, the same base,
+  no rule file changed. The plan's `final` output stays `false` while it
+  waits on another run, so a gate without the step stays red.
+- **Jobs of the older run whose files changed keep running** to the end;
+  GitHub cancels whole runs, not single jobs. The stop step cancels nothing
+  once a newer push exists, so it can't kill a check the newer run waits on.
 
 ### Steps, not only jobs
 
@@ -419,15 +447,16 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 
 ## Folders
 
-| Path             | What                                                                                                                                                                              |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`) |
-| `action.yml`     | The GitHub Action                                                                                                                                                                 |
-| `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                    |
-| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                   |
-| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                |
-| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                        |
-| `.skipwise.json` | This repo's own checks                                                                                                                                                            |
+| Path             | What                                                                                                                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `supersede.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`) |
+| `action.yml`     | The GitHub Action                                                                                                                                                                                 |
+| `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                    |
+| `gate/`          | The gate step (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                             |
+| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                                   |
+| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                                |
+| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                                        |
+| `.skipwise.json` | This repo's own checks                                                                                                                                                                            |
 
 ## License
 

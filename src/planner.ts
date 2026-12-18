@@ -7,7 +7,9 @@ import {
   isRecord,
 } from "./config.ts"
 
-type Decision = { name: string; run: boolean; reason: string }
+// adopt: the older run whose still-running job this check takes the result
+// of; the gate waits for it.
+type Decision = { name: string; run: boolean; reason: string; adopt?: number }
 
 // ignored: names in the hint that are not checks.
 export type Plan = {
@@ -18,8 +20,9 @@ export type Plan = {
 }
 
 // Per check, the newest earlier pass on this pull request: its head commit
-// and the files changed between the tree it tested and this one.
-type Passed = Map<string, { commit: string; files: string[] }>
+// and the files changed between the tree it tested and this one. run: the
+// check is still running there, in that older run.
+type Passed = Map<string, { commit: string; files: string[]; run?: number }>
 
 // The files that decide how CI runs. workflows: the workflow file that runs
 // Skipwise and the local ones it calls; when unknown, every workflow counts.
@@ -67,13 +70,16 @@ function readPassed(value: unknown): Passed | undefined {
     if (
       !isRecord(entry) ||
       typeof entry.commit !== "string" ||
-      !isStringList(entry.files)
+      !isStringList(entry.files) ||
+      (entry.run !== undefined && !Number.isSafeInteger(entry.run))
     ) {
       return undefined
     }
+    const run = typeof entry.run === "number" ? { run: entry.run } : {}
     passed.set(name, {
       commit: entry.commit,
       files: entry.files.map(cleanPath),
+      ...run,
     })
   }
   return passed
@@ -97,8 +103,14 @@ function reuse(
     if (earlier.files.some((f) => check.paths.some((p) => matches(f, p)))) {
       continue
     }
+    const commit = earlier.commit.slice(0, 7)
     decision.run = false
-    decision.reason = `passed on ${earlier.commit.slice(0, 7)}, no matching files changed since`
+    if (earlier.run === undefined) {
+      decision.reason = `passed on ${commit}, no matching files changed since`
+      continue
+    }
+    decision.adopt = earlier.run
+    decision.reason = `running in run ${earlier.run} on ${commit}, no matching files changed since`
   }
 }
 
@@ -127,6 +139,7 @@ function addNeeds(checks: Check[], decisions: Decision[]): void {
       if (decision === undefined || decision.run) continue
       decision.run = true
       decision.reason = `needed by ${name}`
+      delete decision.adopt
       queue.push(need)
     }
   }

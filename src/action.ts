@@ -10,6 +10,7 @@ import { type Plan, plan, runAll } from "./planner.ts"
 import { report } from "./report.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
+import { cancelRuns } from "./supersede.ts"
 
 const LOCAL_WORKFLOW =
   /^[\t -]*uses:\s*["']?\.\/(\.github\/workflows\/[^\s"'#@]+)/gm
@@ -155,19 +156,28 @@ function planJson(
       name: c.name,
       decision: c.run ? "run" : "skip",
       reason: c.reason,
+      adopt: c.adopt,
     })),
   })
 }
 
+// The older runs whose still-running checks this run takes the results of.
+export function adoptedRuns({ plan: result }: ActionResult): number[] {
+  return [...new Set(result.checks.flatMap((c) => c.adopt ?? []))]
+}
+
 // A name GitHub cannot take as an output is left out, so its job runs. A
 // check named "final" only appears in an invalid config, where final is true.
+// final stays false while a check's result is still running in an older run:
+// only the gate action, which waits for it, may turn such a run green.
 export function outputs(result: ActionResult, job?: string): string {
   const lines = result.plan.checks
     .filter(
       (c) => OUTPUT_NAME.test(c.name) && c.name !== "final" && c.name !== "plan"
     )
     .map((c) => `${c.name}=${c.run}\n`)
-  return `${lines.join("")}plan=${planJson(result, job)}\nfinal=${result.final}\n`
+  const final = result.final && adoptedRuns(result).length === 0
+  return `${lines.join("")}plan=${planJson(result, job)}\nfinal=${final}\n`
 }
 
 async function main(): Promise<void> {
@@ -177,7 +187,8 @@ async function main(): Promise<void> {
     return
   }
   const run = readRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
-  const result = decideRun(run, await findPassed(run))
+  const earlier = await findPassed(run)
+  const result = decideRun(run, earlier?.passed)
   const text = summary(result)
   const job = env.GITHUB_JOB
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result, job))
@@ -188,7 +199,11 @@ async function main(): Promise<void> {
   const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
   const tested = testedLine(run, ran)
   if (tested !== undefined) console.log(tested)
-  const live = await sendPlan(env, planJson(result, job))
+  const [cancelled, live] = await Promise.all([
+    cancelRuns(env, earlier?.open ?? [], adoptedRuns(result)),
+    sendPlan(env, planJson(result, job)),
+  ])
+  for (const line of cancelled) console.log(line)
   if (live !== undefined) console.log(live)
 }
 

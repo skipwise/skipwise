@@ -13,8 +13,9 @@ const MERGE = "b".repeat(40)
 type Seen = { method: string; url: string; auth: string }
 
 // A local server plays the GitHub API: the head commit answers with message,
-// the cancel call with cancelStatus.
-async function fakeGitHub(message: string, cancelStatus = 202) {
+// the branch's runs (this one, number 5, plus 6 when newer), and the cancel
+// call with cancelStatus.
+async function fakeGitHub(message: string, cancelStatus = 202, newer = false) {
   const seen: Seen[] = []
   const server = createServer((req, res) => {
     const url = req.url ?? ""
@@ -25,6 +26,18 @@ async function fakeGitHub(message: string, cancelStatus = 202) {
     })
     if (url.endsWith(`/commits/${HEAD}`)) {
       res.end(JSON.stringify({ commit: { message } }))
+      return
+    }
+    const repo = { id: 1 }
+    const own = { id: 42, run_number: 5, head_repository: repo }
+    if (
+      url.includes(
+        "/actions/workflows/ci.yml/runs?event=pull_request&branch=fix"
+      )
+    ) {
+      const later = { id: 43, run_number: 6, head_repository: repo }
+      const runs = newer ? [later, own] : [own]
+      res.end(JSON.stringify({ workflow_runs: runs }))
       return
     }
     res.statusCode = url.endsWith("/cancel") ? cancelStatus : 404
@@ -48,7 +61,12 @@ function setup(base: string, { config = true, name = "pull_request" } = {}) {
   const eventPath = join(cwd, "event.json")
   writeFileSync(
     eventPath,
-    JSON.stringify({ pull_request: { head: { sha: HEAD } } })
+    JSON.stringify({
+      pull_request: {
+        number: 7,
+        head: { sha: HEAD, ref: "fix", repo: { id: 1 } },
+      },
+    })
   )
   const env = {
     GITHUB_API_URL: base,
@@ -56,7 +74,9 @@ function setup(base: string, { config = true, name = "pull_request" } = {}) {
     GITHUB_EVENT_NAME: name,
     GITHUB_EVENT_PATH: eventPath,
     GITHUB_SHA: MERGE,
+    GITHUB_WORKFLOW_REF: "acme/app/.github/workflows/ci.yml@refs/pull/7/merge",
     GITHUB_RUN_ID: "42",
+    GITHUB_RUN_NUMBER: "5",
     INPUT_TOKEN: "gh-token",
   }
   return { cwd, env }
@@ -87,6 +107,22 @@ test("a failed job on a quick run says so, then cancels the rest of the run", as
     ])
     assert.equal(cancels(gh.seen).length, 1)
     assert.equal(cancels(gh.seen)[0]?.auth, "Bearer gh-token")
+  } finally {
+    gh.close()
+  }
+})
+
+test("a run a newer push replaced is never cancelled", async () => {
+  const gh = await fakeGitHub("fix\n\nSkipwise-Run: test", 202, true)
+  try {
+    const { cwd, env } = setup(gh.base)
+    assert.deepEqual(await said(env, cwd), [
+      {
+        text: "A newer push replaced this run: nothing cancelled, since the newer run may wait for checks still running here.",
+        warning: false,
+      },
+    ])
+    assert.equal(cancels(gh.seen).length, 0)
   } finally {
     gh.close()
   }

@@ -1,0 +1,137 @@
+import { appendFileSync } from "node:fs"
+import { setTimeout as sleep } from "node:timers/promises"
+
+import { isRecord } from "./config.ts"
+import { type Env, errorText } from "./github.ts"
+import { result, runJobs } from "./reuse.ts"
+
+const POLL_MS = 30_000
+const TIMEOUT_MS = 10_000
+const MAX_MISSES = 3
+
+// A check this run took from an older run where it was still running.
+type Adopted = { name: string; run: number }
+
+type GatePlan = { final: boolean; adopted: Adopted[] }
+
+// One line for the log and the job summary; error lines turn the gate red.
+type Say = (text: string, error?: boolean) => void
+
+function readPlan(text: string): GatePlan | undefined {
+  try {
+    const plan: unknown = JSON.parse(text)
+    if (!isRecord(plan) || !Array.isArray(plan.checks)) return undefined
+    const adopted: Adopted[] = []
+    for (const c of plan.checks) {
+      if (!isRecord(c) || typeof c.name !== "string") return undefined
+      if (c.adopt === undefined) continue
+      if (!Number.isSafeInteger(c.adopt)) return undefined
+      adopted.push({ name: c.name, run: Number(c.adopt) })
+    }
+    return { final: plan.stage === "final", adopted }
+  } catch {
+    return undefined
+  }
+}
+
+// Waits until every adopted check finished in its older run, polling the
+// jobs API: one call per poll, one older run at a time. true: each passed. A
+// fail, a cancel or a read error is red with the reason.
+async function waitAdopted(
+  env: Env,
+  adopted: Adopted[],
+  say: Say,
+  pollMs: number
+): Promise<boolean> {
+  for (const { name, run } of adopted) {
+    say(`Waiting for ${name} in run ${run}, which tests the same files.`)
+  }
+  for (const run of new Set(adopted.map((a) => a.run))) {
+    const names = adopted.filter((a) => a.run === run).map((a) => a.name)
+    let misses = 0
+    for (;;) {
+      let jobs: Record<string, unknown>[]
+      try {
+        jobs = await runJobs(env, run, AbortSignal.timeout(TIMEOUT_MS))
+        misses = 0
+      } catch (error) {
+        // A long wait outlasts a passing GitHub hiccup; three misses in a
+        // row do not.
+        misses += 1
+        if (misses < MAX_MISSES) {
+          await sleep(pollMs)
+          continue
+        }
+        say(
+          `Could not read run ${run}'s jobs (${errorText(error)}). Re-run this job to check again.`,
+          true
+        )
+        return false
+      }
+      const outcomes = names.map((name) => ({ name, is: result(jobs, name) }))
+      const bad = outcomes.find((o) => o.is === "failed" || o.is === "none")
+      if (bad !== undefined) {
+        say(
+          bad.is === "failed"
+            ? `${bad.name} failed in run ${run}, on the same files as this run: fix it and push again.`
+            : `${bad.name} did not finish in run ${run} (cancelled or skipped). Re-run all jobs to run it here.`,
+          true
+        )
+        return false
+      }
+      if (outcomes.every((o) => o.is === "success")) break
+      await sleep(pollMs)
+    }
+    for (const name of names) say(`${name} passed in run ${run}.`)
+  }
+  return true
+}
+
+// The gate's verdict for this run. true (green) only on a full run whose
+// adopted checks all passed in their older runs.
+export async function gate(
+  env: Env,
+  say: Say,
+  pollMs = POLL_MS
+): Promise<boolean> {
+  const plan = readPlan(env.INPUT_PLAN ?? "")
+  if (plan === undefined) {
+    say("No answer from Skipwise, so this is not a full run.", true)
+    return false
+  }
+  if (!(await waitAdopted(env, plan.adopted, say, pollMs))) return false
+  if (!plan.final) {
+    say(
+      "No full run yet: push once without a Skipwise-Run line before merge.",
+      true
+    )
+    return false
+  }
+  const taken = plan.adopted.length
+  say(
+    taken === 0
+      ? "Every check ran and passed."
+      : `Every check passed (${taken} in an older run, on the same files).`
+  )
+  return true
+}
+
+async function main(): Promise<void> {
+  const env = process.env
+  const summary = env.GITHUB_STEP_SUMMARY
+  if (summary) appendFileSync(summary, "### Skipwise gate\n\n")
+  const green = await gate(env, (text, error = false) => {
+    console.log(error ? `::error::${text}` : text)
+    if (summary) appendFileSync(summary, `${text}\n\n`)
+  })
+  if (!green) process.exitCode = 1
+}
+
+if (process.argv[1] === import.meta.filename) {
+  try {
+    await main()
+  } catch (error) {
+    console.log(`::error::Skipwise gate failed: ${errorText(error)}`)
+    process.exitCode = 1
+  }
+}
