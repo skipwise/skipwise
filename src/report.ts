@@ -41,6 +41,11 @@ function safeReason(reason: string, names: Set<string>): string {
   if (/^passed on \S+, no matching files changed since$/.test(reason)) {
     return "passed earlier, no matching files changed since"
   }
+  if (
+    /^running in run \d+ on \S+, no matching files changed since$/.test(reason)
+  ) {
+    return "running in an earlier run, no matching files changed since"
+  }
   if (reason.endsWith(" changed (CI or Skipwise config)")) {
     return "CI or Skipwise config changed"
   }

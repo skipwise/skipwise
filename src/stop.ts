@@ -9,6 +9,7 @@ import {
   githubRequest,
   readRun,
 } from "./github.ts"
+import { prRuns, readPr } from "./reuse.ts"
 
 const TIMEOUT_MS = 10_000
 
@@ -32,6 +33,24 @@ async function commitMessage(
     throw new Error("the head commit message could not be read")
   }
   return commit.message
+}
+
+// Whether a newer run of this workflow exists for the same pull request. It
+// may wait for checks still running here, so this run is left alone; when it
+// takes nothing from this run, it cancels this run itself.
+async function replaced(
+  env: Env,
+  event: unknown,
+  signal: AbortSignal
+): Promise<boolean> {
+  if (env.GITHUB_EVENT_NAME !== "pull_request") return false
+  const pr = readPr(event)
+  if (pr === undefined) throw new Error("the pull request could not be read")
+  const own = Number(env.GITHUB_RUN_NUMBER)
+  const runs = await prRuns(env, pr, signal)
+  return runs.some(
+    (r) => typeof r.run_number === "number" && r.run_number > own
+  )
 }
 
 // Works out the stage the way the plan job does (same event, same head
@@ -68,6 +87,13 @@ export async function stop(
     if (decided.final) {
       say({
         text: `Full run (${decided.why}): nothing cancelled, so every check finishes.`,
+        warning: false,
+      })
+      return
+    }
+    if (await replaced(env, event, signal)) {
+      say({
+        text: "A newer push replaced this run: nothing cancelled, since the newer run may wait for checks still running here.",
         warning: false,
       })
       return

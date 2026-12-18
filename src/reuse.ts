@@ -4,10 +4,16 @@ import { join } from "node:path"
 import { isRecord } from "./config.ts"
 import { SHA } from "./event.ts"
 import { changedFiles, git } from "./git.ts"
-import { errorText, githubRequest, type Run } from "./github.ts"
+import { type Env, errorText, githubRequest, type Run } from "./github.ts"
 import { jobName, workflowPath } from "./job-graph.ts"
 
-type Passed = Record<string, { commit: string; files: string[] }>
+// run: the older run where the check is still running; without it, it passed.
+type Passed = Record<string, { commit: string; files: string[]; run?: number }>
+
+// passed: per check, an earlier pass or a run of it still going. open: older
+// runs of this pull request that have not finished, so the plan can cancel
+// the ones it uses nothing from.
+export type Earlier = { passed: Passed; open: number[] }
 
 type Pr = { number: number; headRef: string; headRepo: unknown }
 
@@ -22,7 +28,7 @@ const MAX_RUNS = 10
 const MAX_COMMITS = 100
 const TIMEOUT_MS = 10_000
 
-function readPr(event: unknown): Pr | undefined {
+export function readPr(event: unknown): Pr | undefined {
   const pr = isRecord(event) ? event.pull_request : undefined
   const head = isRecord(pr) ? pr.head : undefined
   if (!isRecord(pr) || typeof pr.number !== "number" || !isRecord(head)) {
@@ -30,6 +36,36 @@ function readPr(event: unknown): Pr | undefined {
   }
   if (typeof head.ref !== "string" || !isRecord(head.repo)) return undefined
   return { number: pr.number, headRef: head.ref, headRepo: head.repo.id }
+}
+
+// The other runs of this workflow for the pull request's branch, from the
+// same head repository (not a fork's branch of the same name), newest first.
+export async function prRuns(
+  env: Env,
+  pr: Pr,
+  signal: AbortSignal
+): Promise<Record<string, unknown>[]> {
+  const workflow = /\/([^/@]+)@/.exec(env.GITHUB_WORKFLOW_REF ?? "")?.[1]
+  if (workflow === undefined) throw new Error("the workflow could not be read")
+  const path = `/actions/workflows/${encodeURIComponent(workflow)}/runs?event=pull_request&branch=${encodeURIComponent(pr.headRef)}&per_page=${MAX_RUNS}`
+  const body: unknown = await (await githubRequest(env, path, signal)).json()
+  return records(isRecord(body) ? body.workflow_runs : []).filter(
+    (r) =>
+      r.id !== Number(env.GITHUB_RUN_ID) &&
+      isRecord(r.head_repository) &&
+      r.head_repository.id === pr.headRepo
+  )
+}
+
+// The jobs of a run's latest attempt.
+export async function runJobs(
+  env: Env,
+  id: number,
+  signal: AbortSignal
+): Promise<Record<string, unknown>[]> {
+  const path = `/actions/runs/${id}/jobs?filter=latest&per_page=100`
+  const body: unknown = await (await githubRequest(env, path, signal)).json()
+  return records(isRecord(body) ? body.jobs : [])
 }
 
 // The log line a later run reads; only pull request runs print it.
@@ -66,12 +102,13 @@ function records(value: unknown): Record<string, unknown>[] {
 }
 
 // "success" only when every job named like the check, or like "<check> (...)"
-// as GitHub names matrix jobs, passed; "none" when one has no result
-// (running, cancelled, skipped), so an older run may decide.
-function result(
+// as GitHub names matrix jobs, passed; "running" when none failed and one has
+// no result yet; "none" when there is no job or one was cancelled or skipped,
+// so an older run may decide.
+export function result(
   jobs: Record<string, unknown>[],
   name: string
-): "success" | "failed" | "none" {
+): "success" | "failed" | "running" | "none" {
   const own = jobs.filter(
     (j) =>
       j.name === name ||
@@ -79,14 +116,13 @@ function result(
         j.name.startsWith(`${name} (`) &&
         j.name.endsWith(")"))
   )
-  const open = own.some(
-    (j) =>
-      j.conclusion === null ||
-      j.conclusion === "cancelled" ||
-      j.conclusion === "skipped"
+  const dropped = own.some(
+    (j) => j.conclusion === "cancelled" || j.conclusion === "skipped"
   )
-  if (own.length === 0 || open) return "none"
-  return own.every((j) => j.conclusion === "success") ? "success" : "failed"
+  if (own.length === 0 || dropped) return "none"
+  const done = own.filter((j) => j.conclusion !== null)
+  if (done.some((j) => j.conclusion !== "success")) return "failed"
+  return done.length === own.length ? "success" : "running"
 }
 
 function parents(cwd: string, commit: string): string[] {
@@ -127,44 +163,38 @@ function planJobName({ env, cwd }: Run): string {
   return name
 }
 
-// Newest run first; per check, the newest run that has a result decides.
-async function search(run: Run, names: string[]): Promise<Passed> {
+// Newest run first; per check, the newest run that has a result decides. A
+// check still running counts only in a run older than this one.
+async function search(run: Run, names: string[]): Promise<Earlier> {
   const { env, cwd } = run
   const pr = readPr(run.event)
-  const workflow = /\/([^/@]+)@/.exec(env.GITHUB_WORKFLOW_REF ?? "")?.[1]
   const sha = env.GITHUB_SHA ?? ""
-  if (pr === undefined || workflow === undefined || !SHA.test(sha)) {
-    throw new Error("this run's pull request or workflow could not be read")
+  if (pr === undefined || !SHA.test(sha)) {
+    throw new Error("this run's pull request could not be read")
   }
   const planName = planJobName(run)
   const current = { sha, base: parents(cwd, sha)[0] }
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const get = (path: string) => githubRequest(env, path, signal)
-  const [runsBody, commitsBody]: unknown[] = await Promise.all([
-    get(
-      `/actions/workflows/${encodeURIComponent(workflow)}/runs?event=pull_request&branch=${encodeURIComponent(pr.headRef)}&per_page=${MAX_RUNS}`
-    ).then((r) => r.json()),
-    get(`/pulls/${pr.number}/commits?per_page=${MAX_COMMITS}`).then((r) =>
-      r.json()
+  const [runs, commitsBody] = await Promise.all([
+    prRuns(env, pr, signal),
+    get(`/pulls/${pr.number}/commits?per_page=${MAX_COMMITS}`).then(
+      (r): Promise<unknown> => r.json()
     ),
   ])
   const prCommits = records(commitsBody).map((c) => c.sha)
   if (prCommits.length >= MAX_COMMITS) {
     throw new Error(`the pull request has ${MAX_COMMITS}+ commits`)
   }
-  const runs = records(isRecord(runsBody) ? runsBody.workflow_runs : []).filter(
-    (r) =>
-      r.id !== Number(env.GITHUB_RUN_ID) &&
-      isRecord(r.head_repository) &&
-      r.head_repository.id === pr.headRepo
-  )
+  const own = Number(env.GITHUB_RUN_NUMBER)
+  const older = (r: Record<string, unknown>) =>
+    typeof r.run_number === "number" && r.run_number < own
+  const open = runs
+    .filter((r) => older(r) && r.status !== "completed")
+    .map((r) => Number(r.id))
   // Every candidate's jobs at once; logs and git only for the runs walked.
   const jobLists = await Promise.all(
-    runs.map((r) =>
-      get(`/actions/runs/${String(r.id)}/jobs?filter=latest&per_page=100`)
-        .then((response) => response.json())
-        .then((body: unknown) => records(isRecord(body) ? body.jobs : []))
-    )
+    runs.map((r) => runJobs(env, Number(r.id), signal))
   )
   const pending = new Set(names)
   const passed: [string, Passed[string]][] = []
@@ -174,13 +204,16 @@ async function search(run: Run, names: string[]): Promise<Passed> {
     const plan = jobs.find((j) => j.name === planName)
     if (plan === undefined) continue
     const green: string[] = []
+    const running = new Set<string>()
     for (const name of pending) {
       const outcome = result(jobs, name)
       if (outcome === "failed") pending.delete(name)
       if (outcome === "success") green.push(name)
+      if (outcome === "running" && older(run)) running.add(name)
     }
-    // The log is read only when a job passed; a pass counts only when the
-    // plan ran its check.
+    green.push(...running)
+    // The log is read only when a job passed or runs; it counts only when
+    // the plan ran its check.
     if (green.length === 0) continue
     const log = await get(`/actions/jobs/${String(plan.id)}/logs`).then((r) =>
       r.text()
@@ -198,17 +231,19 @@ async function search(run: Run, names: string[]): Promise<Passed> {
     )
     for (const name of ran) {
       pending.delete(name)
-      if (files !== undefined) {
-        passed.push([name, { commit: String(run.head_sha), files }])
-      }
+      if (files === undefined) continue
+      const commit = String(run.head_sha)
+      const inFlight = running.has(name) ? { run: Number(run.id) } : {}
+      passed.push([name, { commit, files, ...inFlight }])
     }
   }
-  return Object.fromEntries(passed)
+  return { passed: Object.fromEntries(passed), open }
 }
 
-// Earlier passes on this pull request, read with the job's own token. Only
-// with "reusePassed": true; any error means nothing is reused.
-export async function findPassed(run: Run): Promise<Passed | undefined> {
+// Earlier passes on this pull request, and checks still running in older
+// runs, read with the job's own token. Only with "reusePassed": true; any
+// error means nothing is reused.
+export async function findPassed(run: Run): Promise<Earlier | undefined> {
   const { config } = run
   if (run.env.GITHUB_EVENT_NAME !== "pull_request") return undefined
   if (!config.ok || !config.reusePassed) return undefined

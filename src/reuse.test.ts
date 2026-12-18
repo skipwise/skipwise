@@ -5,9 +5,11 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 
-import { decideRun } from "./action.ts"
+import { adoptedRuns, decideRun, outputs } from "./action.ts"
+import { gate } from "./gate.ts"
 import { readRun } from "./github.ts"
 import { findPassed, testedLine } from "./reuse.ts"
+import { cancelRuns } from "./supersede.ts"
 import { git } from "./test-repo.ts"
 
 const CONFIG = {
@@ -85,6 +87,8 @@ type Api = {
   jobs?: unknown[]
   log?: string
   status?: number
+  // Jobs of runs other than 11, by run id.
+  runJobs?: Record<string, unknown[]>
 }
 
 async function fakeApi(api: Api) {
@@ -97,8 +101,13 @@ async function fakeApi(api: Api) {
       res.end(JSON.stringify({ workflow_runs: api.runs }))
     } else if (url.includes("/pulls/7/commits")) {
       res.end(JSON.stringify((api.commits ?? []).map((sha) => ({ sha }))))
-    } else if (url.includes("/runs/11/jobs")) {
-      res.end(JSON.stringify({ jobs: api.jobs }))
+    } else if (/\/runs\/\d+\/jobs/.test(url)) {
+      const id = /\/runs\/(\d+)\/jobs/.exec(url)?.[1] ?? ""
+      const jobs = id === "11" ? api.jobs : api.runJobs?.[id]
+      res.end(JSON.stringify({ jobs: jobs ?? [] }))
+    } else if (url.endsWith("/cancel")) {
+      res.statusCode = 202
+      res.end()
     } else {
       res.end(api.log)
     }
@@ -126,6 +135,7 @@ function env(r: ReturnType<typeof repo>, apiUrl: string) {
     GITHUB_WORKFLOW_REF: "acme/app/.github/workflows/ci.yml@refs/pull/7/merge",
     GITHUB_JOB: "plan",
     GITHUB_RUN_ID: "12",
+    GITHUB_RUN_NUMBER: "12",
     INPUT_TOKEN: "gh-token",
   }
 }
@@ -156,10 +166,8 @@ function earlier(r: ReturnType<typeof repo>, tested = {}): Api {
 async function passedWith(r: ReturnType<typeof repo>, api: Api) {
   const fake = await fakeApi(api)
   try {
-    return {
-      passed: await findPassed(readRun(env(r, fake.url), r.clone)),
-      seen: fake.seen,
-    }
+    const found = await findPassed(readRun(env(r, fake.url), r.clone))
+    return { passed: found?.passed, open: found?.open, seen: fake.seen }
   } finally {
     fake.close()
   }
@@ -331,4 +339,199 @@ test("the tested line names the pull request, merge commit and checks run", () =
     ]),
     undefined
   )
+})
+
+// Run 11 on H0 is still going: its plan is done, its jobs are not.
+function running(r: ReturnType<typeof repo>, jobs: unknown[]): Api {
+  const base = earlier(r)
+  return {
+    ...base,
+    runs: [
+      { id: 12, run_number: 12, head_sha: r.h1, head_repository: { id: 1 } },
+      {
+        id: 11,
+        run_number: 11,
+        status: "in_progress",
+        head_sha: r.h0,
+        head_repository: { id: 1 },
+      },
+    ],
+    jobs: [{ id: 101, name: "plan", conclusion: "success" }, ...jobs],
+  }
+}
+
+test("a check still running in an older run is adopted when its files did not change", async () => {
+  const r = repo()
+  const { passed, open } = await passedWith(
+    r,
+    running(r, [
+      { id: 102, name: "test", conclusion: null },
+      { id: 103, name: "docs", conclusion: null },
+    ])
+  )
+  assert.deepEqual(open, [11])
+  assert.deepEqual(passed?.docs, {
+    commit: r.h0,
+    files: ["test/a.ts"],
+    run: 11,
+  })
+  const result = decideRun(readRun(env(r, ""), r.clone), passed)
+  assert.deepEqual(
+    result.plan.checks.map((c) => [c.name, c.run, c.adopt, c.reason]),
+    [
+      ["test", true, undefined, "final stage runs every check"],
+      [
+        "docs",
+        false,
+        11,
+        `running in run 11 on ${r.h0.slice(0, 7)}, no matching files changed since`,
+      ],
+    ]
+  )
+  assert.deepEqual(adoptedRuns(result), [11])
+  assert.match(outputs(result, "plan"), /"adopt":11/)
+  assert.match(outputs(result, "plan"), /final=false\n$/)
+})
+
+test("a running check is not adopted from a newer run, nor when a matrix job already failed", async () => {
+  const r = repo()
+  const newer = running(r, [{ id: 103, name: "docs", conclusion: null }])
+  newer.runs = [{ ...(newer.runs?.[1] ?? {}), run_number: 13 }]
+  assert.deepEqual((await passedWith(r, newer)).passed, {})
+  const leg = await passedWith(
+    r,
+    running(r, [
+      { id: 103, name: "docs (a)", conclusion: null },
+      { id: 104, name: "docs (b)", conclusion: "failure" },
+    ])
+  )
+  assert.deepEqual(leg.passed, {})
+})
+
+test("a check that reruns takes its needs back from the older run", () => {
+  const r = repo()
+  writeFileSync(
+    join(r.clone, ".skipwise.json"),
+    JSON.stringify({
+      reusePassed: true,
+      checks: {
+        test: { paths: ["test/**"], needs: ["docs"] },
+        docs: { paths: ["docs/**"] },
+      },
+    })
+  )
+  const passed = { docs: { commit: r.h0, files: ["test/a.ts"], run: 11 } }
+  const result = decideRun(readRun(env(r, ""), r.clone), passed)
+  assert.deepEqual(adoptedRuns(result), [])
+  assert.deepEqual(result.plan.checks[1], {
+    name: "docs",
+    run: true,
+    reason: "needed by test",
+  })
+})
+
+// Two pushes, two runs at once. Push 1 (H0) starts run 11 with the slow
+// matrix check "test". Push 2 (H1) only touches docs, so run 12 keeps
+// run 11 going, runs docs itself, and its gate waits for run 11's test.
+test("simulation: a re-push keeps the slow matrix check running and the gate adopts it", async () => {
+  const r = repo({ first: { "test/a.ts": "2" }, next: { "docs/a.md": "2" } })
+  const legs = (conclusion: string | null) => [
+    { id: 102, name: "test (group 1)", conclusion },
+    { id: 103, name: "test (group 2)", conclusion },
+  ]
+  const api = running(r, [
+    ...legs(null),
+    { id: 104, name: "docs", conclusion: null },
+  ])
+  const fake = await fakeApi(api)
+  const timeline: string[] = []
+  try {
+    const e = env(r, fake.url)
+    const found = await findPassed(readRun(e, r.clone))
+    const result = decideRun(readRun(e, r.clone), found?.passed)
+    for (const c of result.plan.checks) {
+      timeline.push(
+        `run 12 plan: ${c.name} ${c.run ? "run" : "skip"} (${c.reason})`
+      )
+    }
+    const kept = adoptedRuns(result)
+    const cancelled = await cancelRuns(e, found?.open ?? [], kept)
+    timeline.push(
+      `run 12 plan: cancels ${cancelled.length} runs, keeps run ${kept.join()}`
+    )
+    const plan = /^plan=(.*)$/m.exec(outputs(result, "plan"))?.[1] ?? ""
+    const before = fake.seen.length
+    // Run 11's matrix passes after the gate's second poll.
+    const planJob = api.jobs?.[0] ?? {}
+    Object.defineProperty(api, "jobs", {
+      get: () => {
+        if (fake.seen.length - before < 3) return [planJob, ...legs(null)]
+        if (fake.seen.length - before === 3) {
+          timeline.push("run 11: test (group 1) and (group 2) pass")
+        }
+        return [planJob, ...legs("success")]
+      },
+    })
+    const green = await gate(
+      { ...e, INPUT_PLAN: plan },
+      (text) => timeline.push(`run 12 gate: ${text}`),
+      1
+    )
+    assert.equal(green, true)
+    assert.equal(fake.seen.length - before, 3)
+    assert.ok(!fake.seen.some((u) => u.endsWith("/cancel")))
+  } finally {
+    fake.close()
+  }
+  assert.deepEqual(timeline, [
+    `run 12 plan: test skip (running in run 11 on ${r.h0.slice(0, 7)}, no matching files changed since)`,
+    "run 12 plan: docs run (final stage runs every check)",
+    "run 12 plan: cancels 0 runs, keeps run 11",
+    "run 12 gate: Waiting for test in run 11, which tests the same files.",
+    "run 11: test (group 1) and (group 2) pass",
+    "run 12 gate: test passed in run 11.",
+    "run 12 gate: Every check passed (1 in an older run, on the same files).",
+  ])
+})
+
+// A third push: run 11 took test from run 10 and runs docs; run 12 takes
+// test straight from run 10 and cancels run 11, which it needs nothing from.
+test("a third push adopts from the first run and cancels the middle one", async () => {
+  const r = repo({ first: { "test/a.ts": "2" }, next: { "docs/a.md": "2" } })
+  const api = running(r, [
+    { id: 102, name: "test", conclusion: "skipped" },
+    { id: 103, name: "docs", conclusion: null },
+  ])
+  api.runs = [
+    ...(api.runs ?? []),
+    {
+      id: 10,
+      run_number: 10,
+      status: "in_progress",
+      head_sha: r.h0,
+      head_repository: { id: 1 },
+    },
+  ]
+  api.runJobs = {
+    "10": [
+      { id: 91, name: "plan", conclusion: "success" },
+      { id: 92, name: "test", conclusion: null },
+    ],
+  }
+  const fake = await fakeApi(api)
+  try {
+    const e = env(r, fake.url)
+    const found = await findPassed(readRun(e, r.clone))
+    const result = decideRun(readRun(e, r.clone), found?.passed)
+    assert.deepEqual(adoptedRuns(result), [10])
+    assert.deepEqual(found?.open, [11, 10])
+    assert.deepEqual(
+      await cancelRuns(e, found?.open ?? [], adoptedRuns(result)),
+      [
+        "Skipwise cancelled run 11: this push replaces it and needs nothing from it.",
+      ]
+    )
+  } finally {
+    fake.close()
+  }
 })
