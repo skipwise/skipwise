@@ -253,6 +253,46 @@ holds the reasons as the summary shows them, so changed file names (such as
 job's id. It stays inside your workflow unless you pass it on; the
 dashboard report sends only fixed reasons and check names from it.
 
+## Stop early (optional)
+
+On a quick run the agent only wants to know whether its change works. When
+one check fails, the rest of the run has nothing to add, so it can stop
+there. Add this as the last step of a check job, and give that job these
+permissions:
+
+```yaml
+test:
+  needs: plan
+  if: ${{ !cancelled() && !failure() && needs.plan.outputs.test != 'false' }}
+  permissions: { actions: write, contents: read }
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - run: npm test
+    - if: ${{ failure() }}
+      uses: skipwise/skipwise/stop@v1
+```
+
+- **Quick runs only.** The step works out the stage the same way the plan
+  job does, from the event and the head commit message (one GitHub API
+  read, no git). On a quick run it cancels the rest of this workflow run.
+  On a final run it does nothing and says so in the log, so a full run
+  always finishes and you see every failure before merge.
+- **No inputs.** It needs `actions/checkout` earlier in the job (it reads
+  `.skipwise.json`) and the job's token with `actions: write` (to cancel)
+  and `contents: read` (to read the head commit). Setting `permissions:` on
+  a job replaces the defaults, so list both.
+- **Never breaks CI.** When it can't tell the stage, can't read
+  `.skipwise.json`, or GitHub says no, it cancels nothing, writes a warning
+  in the log and the job summary, and the step still passes. A missing
+  permission gets a warning with the exact `permissions:` line to add.
+- **The gate goes red, and still runs.** Jobs that were running end as
+  cancelled, and jobs that had not started are skipped. The `gate` job has
+  `if: always()`, so it still runs, sees the failed and cancelled jobs, and
+  turns red, which is right: the change failed. The dashboard report, the
+  gate's first step, still sends the run. Make `gate` the only required
+  check, since a cancelled check would otherwise block the pull request on
+  its own.
+
 ## Dashboard (optional)
 
 The gate job can send each run to the Skipwise dashboard, to show which
@@ -383,6 +423,7 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`) |
 | `action.yml`     | The GitHub Action                                                                                                                                                                 |
+| `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                    |
 | `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                   |
 | `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                |
 | `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                        |

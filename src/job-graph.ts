@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { type Env, githubGet } from "./github.ts"
+import { type Env, githubRequest } from "./github.ts"
 
 type GraphJob = { name: string; needs: string[] }
 
@@ -161,11 +161,11 @@ async function workflowText(env: Env, signal: AbortSignal): Promise<string> {
   } catch {
     // Not checked out: fetch it.
   }
-  const response = await githubGet(
+  const response = await githubRequest(
     env,
     `/contents/${path}?ref=${env.GITHUB_WORKFLOW_SHA}`,
     signal,
-    "application/vnd.github.raw+json"
+    { accept: "application/vnd.github.raw+json" }
   )
   return response.text()
 }

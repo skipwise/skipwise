@@ -1,0 +1,117 @@
+import { appendFileSync } from "node:fs"
+
+import { isRecord } from "./config.ts"
+import { hintStage, pickStage } from "./event.ts"
+import {
+  type Env,
+  errorText,
+  GitHubError,
+  githubRequest,
+  readRun,
+} from "./github.ts"
+
+const TIMEOUT_MS = 10_000
+
+// What the step did, for the log and the job summary. warning: nothing was
+// cancelled because Skipwise could not tell or could not cancel.
+export type Outcome = { text: string; warning: boolean }
+
+function unsure(text: string): Outcome {
+  return { text: `Nothing cancelled: ${text}`, warning: true }
+}
+
+async function commitMessage(
+  env: Env,
+  sha: string,
+  signal: AbortSignal
+): Promise<string> {
+  const response = await githubRequest(env, `/commits/${sha}`, signal)
+  const body: unknown = await response.json()
+  const commit = isRecord(body) && isRecord(body.commit) ? body.commit : {}
+  if (typeof commit.message !== "string") {
+    throw new Error("the head commit message could not be read")
+  }
+  return commit.message
+}
+
+// Works out the stage the way the plan job does (same event, same head
+// commit message, no git) and cancels this workflow run only on a quick run.
+// Never throws: anything unsure is a warning and the run keeps going. say
+// gets each outcome as it happens, so the log and summary explain a cancel
+// even when the runner stops this step right after it.
+export async function stop(
+  env: Env,
+  cwd: string,
+  say: (outcome: Outcome) => void
+): Promise<void> {
+  try {
+    const { event, config } = readRun(env, cwd)
+    if (!config.ok) {
+      say(
+        unsure(
+          `${config.reason}, so this counts as a full run. Without actions/checkout in this job, add it before this step.`
+        )
+      )
+      return
+    }
+    const stage = pickStage(
+      env.GITHUB_EVENT_NAME ?? "",
+      event,
+      env.GITHUB_SHA ?? ""
+    )
+    const signal = AbortSignal.timeout(TIMEOUT_MS)
+    const changes =
+      stage.stage === "quick"
+        ? { message: await commitMessage(env, stage.range.hintCommit, signal) }
+        : undefined
+    const decided = hintStage(stage, changes)
+    if (decided.final) {
+      say({
+        text: `Full run (${decided.why}): nothing cancelled, so every check finishes.`,
+        warning: false,
+      })
+      return
+    }
+    say({
+      text: `Quick run (${decided.why}) and this job failed: cancelling the rest of this run.`,
+      warning: false,
+    })
+    await githubRequest(
+      env,
+      `/actions/runs/${env.GITHUB_RUN_ID}/cancel`,
+      signal,
+      { method: "POST" }
+    )
+  } catch (error) {
+    const refused = error instanceof GitHubError && error.status === 403
+    say(
+      unsure(
+        refused
+          ? "GitHub refused the job's token (403). Add `permissions: { actions: write, contents: read }` to this job."
+          : errorText(error)
+      )
+    )
+  }
+}
+
+async function main(): Promise<void> {
+  const env = process.env
+  const summary = env.GITHUB_STEP_SUMMARY
+  if (summary) appendFileSync(summary, "### Skipwise stop\n\n")
+  await stop(
+    env,
+    env.GITHUB_WORKSPACE ?? process.cwd(),
+    ({ text, warning }) => {
+      console.log(warning ? `::warning::${text}` : text)
+      if (summary) appendFileSync(summary, `${text}\n\n`)
+    }
+  )
+}
+
+if (process.argv[1] === import.meta.filename) {
+  try {
+    await main()
+  } catch (error) {
+    console.log(`::warning::Skipwise stop failed: ${errorText(error)}`)
+  }
+}

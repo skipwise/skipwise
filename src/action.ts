@@ -1,10 +1,10 @@
 import { appendFileSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { OUTPUT_NAME, readConfig } from "./config.ts"
-import { parseHint, pickStage } from "./event.ts"
+import { OUTPUT_NAME } from "./config.ts"
+import { hintStage, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
-import { type Env, errorText, type Run } from "./github.ts"
+import { type Env, errorText, readRun, type Run } from "./github.ts"
 import { workflowPath } from "./job-graph.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
 import { report } from "./report.ts"
@@ -23,16 +23,6 @@ export type ActionResult = {
   final: boolean
   plan: Plan
   hint?: string[]
-}
-
-export function readRun(env: Env, cwd: string): Run {
-  let event: unknown
-  try {
-    event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"))
-  } catch {
-    // No event: pickStage runs every check.
-  }
-  return { env, cwd, event, config: readConfig(cwd) }
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -69,13 +59,10 @@ function planRun(
   )
   const changes =
     stage.stage === "quick" ? readChanges(stage.range, cwd) : undefined
-  const hint = changes && parseHint(changes.message)
+  const decided = hintStage(stage, changes)
   const workflows = workflowFiles(env, cwd)
-  if (changes === undefined || hint === undefined) {
-    const why =
-      changes === undefined
-        ? stage.why
-        : "no Skipwise-Run line in the head commit"
+  if (decided.final) {
+    const { why } = decided
     // A push diff covers only that push, not the whole branch, so only a
     // pull request's final run may skip by paths.
     const changedFiles =
@@ -91,12 +78,13 @@ function planRun(
       }),
     }
   }
+  const { why, hint, changes: read } = decided
   return {
-    why: `${stage.why} with a Skipwise-Run line`,
+    why,
     final: false,
     plan: plan(config, {
       stage: "quick",
-      changedFiles: changes.files,
+      changedFiles: read.files,
       hint,
       passed,
       workflowFiles: workflows,

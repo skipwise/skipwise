@@ -5,7 +5,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 
-import { decideRun, readRun } from "./action.ts"
+import { decideRun } from "./action.ts"
+import { readRun } from "./github.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { git } from "./test-repo.ts"
 

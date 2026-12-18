@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 
 import { isRecord, OUTPUT_NAME } from "./config.ts"
 import { apiJobs, type ApiJob, checkJob } from "./check-jobs.ts"
-import { type Env, errorText, githubGet } from "./github.ts"
+import { type Env, errorText, githubRequest } from "./github.ts"
 import { MAX_JOBS, MAX_NAME, readJobGraph } from "./job-graph.ts"
 
 type Check = { name: string; decision: string; reason: string }
@@ -106,7 +106,7 @@ async function readJobs(env: Env, signal: AbortSignal): Promise<ApiJob[]> {
   const run = `/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs`
   const jobs: ApiJob[] = []
   for (let page = 1; page <= MAX_JOBS / PAGE; page++) {
-    const response = await githubGet(
+    const response = await githubRequest(
       env,
       `${run}?per_page=${PAGE}&page=${page}`,
       signal

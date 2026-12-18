@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { isRecord } from "./config.ts"
 import { SHA } from "./event.ts"
 import { changedFiles, git } from "./git.ts"
-import { errorText, githubGet, type Run } from "./github.ts"
+import { errorText, githubRequest, type Run } from "./github.ts"
 import { jobName, workflowPath } from "./job-graph.ts"
 
 type Passed = Record<string, { commit: string; files: string[] }>
@@ -139,7 +139,7 @@ async function search(run: Run, names: string[]): Promise<Passed> {
   const planName = planJobName(run)
   const current = { sha, base: parents(cwd, sha)[0] }
   const signal = AbortSignal.timeout(TIMEOUT_MS)
-  const get = (path: string) => githubGet(env, path, signal)
+  const get = (path: string) => githubRequest(env, path, signal)
   const [runsBody, commitsBody]: unknown[] = await Promise.all([
     get(
       `/actions/workflows/${encodeURIComponent(workflow)}/runs?event=pull_request&branch=${encodeURIComponent(pr.headRef)}&per_page=${MAX_RUNS}`

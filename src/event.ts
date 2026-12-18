@@ -92,6 +92,29 @@ export function pickStage(
   return final(`event "${name}" runs every check`)
 }
 
+// A quick stage stays quick only when the head commit message (from changes,
+// undefined when nothing was read) has a Skipwise-Run line; hint is that list.
+export function hintStage<T extends { message: string }>(
+  stage: Stage,
+  changes: T | undefined
+):
+  | { final: true; why: string }
+  | { final: false; why: string; hint: string[]; changes: T } {
+  if (stage.stage === "final" || changes === undefined) {
+    return { final: true, why: stage.why }
+  }
+  const hint = parseHint(changes.message)
+  if (hint === undefined) {
+    return { final: true, why: "no Skipwise-Run line in the head commit" }
+  }
+  return {
+    final: false,
+    why: `${stage.why} with a Skipwise-Run line`,
+    hint,
+    changes,
+  }
+}
+
 // The last "Skipwise-Run: style,types" line in the commit message; names are
 // split by commas, spaces or both.
 export function parseHint(message: string): string[] | undefined {
