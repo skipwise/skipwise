@@ -1,0 +1,14 @@
+name: Skipwise stop
+description: After a failed job on a quick run, cancel the rest of the workflow run; a full run always finishes.
+author: skipwise
+inputs:
+  token:
+    description: Reads the head commit message and cancels this run; needs actions write and contents read. Never sent anywhere else.
+    default: ${{ github.token }}
+branding:
+  icon: stop-circle
+  color: green
+runs:
+  # Node 24 runs the TypeScript files directly, so there is no build step.
+  using: node24
+  main: ../src/stop.ts

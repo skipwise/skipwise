@@ -17,6 +17,7 @@ setup in 5 minutes · YAGNI.
 | -------------------------------------- | ---------------------------------------------- |
 | The planner                            | `src/planner.ts`                               |
 | The GitHub Action                      | `action.yml`, `src/action.ts`                  |
+| The stop step                          | `stop/action.yml`, `src/stop.ts`               |
 | Supply-chain checks                    | `scripts/release-age.mjs`, `scripts/audit.mjs` |
 | Decisions so far (name, license, plan) | auto memory                                    |
 

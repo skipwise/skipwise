@@ -4,7 +4,8 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { decideRun, outputs, readRun, summary } from "./action.ts"
+import { decideRun, outputs, summary } from "./action.ts"
+import { readRun } from "./github.ts"
 import { shallowRepo } from "./test-repo.ts"
 
 const CONFIG = {
