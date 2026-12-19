@@ -3,7 +3,7 @@ description: Green only after a full run whose checks all passed, waiting for an
 author: skipwise
 inputs:
   needs:
-    description: "The gate job's needs, as `${{ toJSON(needs) }}`: every job's result, and the plan job's plan output."
+    description: "The gate job's needs as JSON, the expression toJSON(needs): every job's result, and the plan job's plan output."
     default: ""
   endpoint:
     description: Where the run is reported, only with the id-token write permission; https on skipwise.dev or a subdomain (http only for localhost tests), else nothing is sent.
