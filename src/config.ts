@@ -19,6 +19,7 @@ export type ConfigResult =
       checks: Check[]
       skipOnFinal: boolean
       reusePassed: boolean
+      stopOnFinal: boolean
       ruleFiles: string[]
     }
   | { ok: false; reason: string; names: string[] }
@@ -66,6 +67,7 @@ export function parseConfig(raw: unknown): ConfigResult {
   const {
     skipOnFinal = false,
     reusePassed = false,
+    stopOnFinal = false,
     ruleFiles = [],
   } = isRecord(raw) ? raw : {}
   if (typeof skipOnFinal !== "boolean") {
@@ -73,6 +75,9 @@ export function parseConfig(raw: unknown): ConfigResult {
   }
   if (typeof reusePassed !== "boolean") {
     return { ok: false, reason: "reusePassed must be true or false", names }
+  }
+  if (typeof stopOnFinal !== "boolean") {
+    return { ok: false, reason: "stopOnFinal must be true or false", names }
   }
   if (!isNameList(ruleFiles)) {
     return {
@@ -97,7 +102,14 @@ export function parseConfig(raw: unknown): ConfigResult {
       }
     }
   }
-  return { ok: true, checks, skipOnFinal, reusePassed, ruleFiles }
+  return {
+    ok: true,
+    checks,
+    skipOnFinal,
+    reusePassed,
+    stopOnFinal,
+    ruleFiles,
+  }
 }
 
 // .skipwise.json in the checkout, parsed; a file that cannot be read is an

@@ -9,7 +9,8 @@ import {
   githubRequest,
   readRun,
 } from "./github.ts"
-import { prRuns, readPr } from "./reuse.ts"
+import { failedSteps } from "./gate.ts"
+import { prRuns, readPr, runJobs } from "./reuse.ts"
 
 const TIMEOUT_MS = 10_000
 
@@ -53,11 +54,60 @@ async function replaced(
   )
 }
 
-// Works out the stage the way the plan job does (same event, same head
-// commit message, no git) and cancels this workflow run only on a quick run.
-// Never throws: anything unsure is a warning and the run keeps going. say
-// gets each outcome as it happens, so the log and summary explain a cancel
-// even when the runner stops this step right after it.
+type Decision = { cancel: boolean; text: string }
+
+const NEWER: Decision = {
+  cancel: false,
+  text: "A newer push replaced this run: nothing cancelled, since the newer run may wait for checks still running here.",
+}
+
+function full(why: string): Decision {
+  return {
+    cancel: false,
+    text: `Full run (${why}): nothing cancelled, so every check finishes.`,
+  }
+}
+
+function cancelling(why: string): Decision {
+  return {
+    cancel: true,
+    text: `${why} and this job failed: cancelling the rest of this run.`,
+  }
+}
+
+// Whether to cancel this run after a failed job, never when a newer run
+// replaced it. With stopOnFinal any run; without it only a quick run, worked
+// out the way the plan job does (same event, same head commit message, no
+// git), read next to the newer-run check to save a round trip.
+async function decide(
+  env: Env,
+  event: unknown,
+  stopOnFinal: boolean,
+  signal: AbortSignal
+): Promise<Decision> {
+  if (stopOnFinal) {
+    const newer = await replaced(env, event, signal)
+    return newer ? NEWER : cancelling("stopOnFinal is on")
+  }
+  const stage = pickStage(
+    env.GITHUB_EVENT_NAME ?? "",
+    event,
+    env.GITHUB_SHA ?? ""
+  )
+  if (stage.stage === "final") return full(stage.why)
+  const [message, newer] = await Promise.all([
+    commitMessage(env, stage.range.hintCommit, signal),
+    replaced(env, event, signal),
+  ])
+  const decided = hintStage(stage, { message })
+  if (decided.final) return full(decided.why)
+  return newer ? NEWER : cancelling(`Quick run (${decided.why})`)
+}
+
+// Cancels this workflow run when decide says so. Never throws: anything
+// unsure is a warning and the run keeps going. say gets each outcome as it
+// happens, so the log and summary explain a cancel even when the runner
+// stops this step right after it.
 export async function stop(
   env: Env,
   cwd: string,
@@ -73,35 +123,19 @@ export async function stop(
       )
       return
     }
-    const stage = pickStage(
-      env.GITHUB_EVENT_NAME ?? "",
-      event,
-      env.GITHUB_SHA ?? ""
-    )
     const signal = AbortSignal.timeout(TIMEOUT_MS)
-    const changes =
-      stage.stage === "quick"
-        ? { message: await commitMessage(env, stage.range.hintCommit, signal) }
-        : undefined
-    const decided = hintStage(stage, changes)
-    if (decided.final) {
-      say({
-        text: `Full run (${decided.why}): nothing cancelled, so every check finishes.`,
-        warning: false,
-      })
-      return
-    }
-    if (await replaced(env, event, signal)) {
-      say({
-        text: "A newer push replaced this run: nothing cancelled, since the newer run may wait for checks still running here.",
-        warning: false,
-      })
-      return
-    }
-    say({
-      text: `Quick run (${decided.why}) and this job failed: cancelling the rest of this run.`,
-      warning: false,
-    })
+    // The failed step's name leads the line, read next to the decision; a
+    // failed read leaves the line as it is.
+    const [{ cancel, text }, failed] = await Promise.all([
+      decide(env, event, config.stopOnFinal, signal),
+      runJobs(env, Number(env.GITHUB_RUN_ID), signal).then(
+        failedSteps,
+        () => []
+      ),
+    ])
+    const named = failed.map((line) => `${line}. `).join("")
+    say({ text: `${named}${text}`, warning: false })
+    if (!cancel) return
     await githubRequest(
       env,
       `/actions/runs/${env.GITHUB_RUN_ID}/cancel`,

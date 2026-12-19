@@ -5,14 +5,24 @@ import { test } from "node:test"
 import { gate } from "./gate.ts"
 import { cancelRuns } from "./supersede.ts"
 
-// A local server plays the GitHub API: run 11's jobs answer from jobs, each
-// cancel with cancelStatus, and any request with status when set.
-async function fakeGitHub(jobs: unknown[], status = 200, cancelStatus = 202) {
+// A local server plays the GitHub API: this run's (10) jobs answer from own,
+// run 11's from jobs, each cancel with cancelStatus, and any request with
+// status when set.
+async function fakeGitHub(
+  jobs: unknown[],
+  status = 200,
+  cancelStatus = 202,
+  own: unknown[] = []
+) {
   const seen: string[] = []
   const server = createServer((req, res) => {
     const url = req.url ?? ""
     seen.push(`${req.method} ${url}`)
     res.statusCode = url.endsWith("/cancel") ? cancelStatus : status
+    if (url.includes("/actions/runs/10/jobs")) {
+      res.end(JSON.stringify({ jobs: own }))
+      return
+    }
     res.end(
       url.includes("/actions/runs/11/jobs") ? JSON.stringify({ jobs }) : ""
     )
@@ -24,6 +34,7 @@ async function fakeGitHub(jobs: unknown[], status = 200, cancelStatus = 202) {
   const env = {
     GITHUB_API_URL: `http://127.0.0.1:${port}`,
     GITHUB_REPOSITORY: "acme/app",
+    GITHUB_RUN_ID: "10",
     INPUT_TOKEN: "gh-token",
   }
   return { seen, env, close: () => server.close() }
@@ -39,8 +50,13 @@ const plan = (stage: string, adopt?: number) =>
     ],
   })
 
-async function verdict(jobs: unknown[], planText: string, status = 200) {
-  const gh = await fakeGitHub(jobs, status)
+async function verdict(
+  jobs: unknown[],
+  planText: string,
+  status = 200,
+  own: unknown[] = []
+) {
+  const gh = await fakeGitHub(jobs, status, 202, own)
   const said: [string, boolean][] = []
   try {
     const green = await gate(
@@ -54,11 +70,51 @@ async function verdict(jobs: unknown[], planText: string, status = 200) {
   }
 }
 
-test("a full run that adopted nothing is green without an API call", async () => {
+test("a full run that adopted nothing is green after reading only its own jobs", async () => {
   const { green, said, seen } = await verdict([], plan("final"))
   assert.equal(green, true)
   assert.deepEqual(said, [["Every check ran and passed.", false]])
-  assert.deepEqual(seen, [])
+  assert.deepEqual(seen, [
+    "GET /repos/acme/app/actions/runs/10/jobs?filter=latest&per_page=100",
+  ])
+})
+
+// The demo run's style job: cancelled by the stop step after its step failed.
+const STYLE = {
+  name: "style",
+  status: "completed",
+  conclusion: "cancelled",
+  steps: [
+    { name: "Set up job", conclusion: "success" },
+    { name: 'Run echo "lint fails"; sleep 45; exit 1', conclusion: "failure" },
+    { name: "Run skipwise/skipwise/stop@v1", conclusion: "success" },
+  ],
+}
+
+test("a job of this run with a failed step names it, even when cancelled", async () => {
+  const gate = {
+    name: "gate",
+    status: "in_progress",
+    conclusion: null,
+    steps: [{ name: "Run exit 1", conclusion: "failure" }],
+  }
+  const test = { ...STYLE, name: "test", steps: [] }
+  const { green, said } = await verdict([], plan("final"), 200, [
+    STYLE,
+    test,
+    gate,
+  ])
+  assert.equal(green, false)
+  assert.deepEqual(said, [
+    ['style failed at step Run echo "lint fails"; sleep 45; exit 1', true],
+  ])
+})
+
+test("a failed or cancelled job without a failed step keeps the gate red", async () => {
+  const cancelled = { ...STYLE, steps: [] }
+  const { green, said } = await verdict([], plan("final"), 200, [cancelled])
+  assert.equal(green, false)
+  assert.deepEqual(said, [["A check failed or was cancelled.", true]])
 })
 
 test("a check that failed or was cancelled in the older run turns the gate red", async () => {
@@ -104,7 +160,7 @@ test("no plan, a malformed plan or a run unreadable three times in a row is red"
     assert.equal((await verdict([], text)).green, false, text)
   }
   const unread = await verdict([], plan("final", 11), 403)
-  assert.equal(unread.seen.length, 3)
+  assert.equal(unread.seen.filter((u) => u.includes("/runs/11/")).length, 3)
   assert.deepEqual(unread.said.at(-1), [
     "Could not read run 11's jobs (Error: the GitHub API answered 403). Re-run this job to check again.",
     true,

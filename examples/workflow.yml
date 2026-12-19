@@ -47,9 +47,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "your tests here"
-      # Optional, quick runs only: when this job fails, cancel the rest of
-      # the run. Needs `permissions: { actions: write, contents: read }` on
-      # this job. See "Stop early" in the README.
+      # Optional, quick runs only (full runs too with "stopOnFinal"): when
+      # this job fails, cancel the rest of the run. Needs
+      # `permissions: { actions: write, contents: read }` on this job. See
+      # "Stop early" in the README.
       # - if: ${{ failure() }}
       #   uses: skipwise/skipwise/stop@v1
 
@@ -78,7 +79,9 @@ jobs:
       - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
       # Green only after a full run whose checks all passed: a quick run, or
-      # no answer from Skipwise, keeps the gate red.
-      - uses: skipwise/skipwise/gate@v1
+      # no answer from Skipwise, keeps the gate red. It runs after a failure
+      # too, to name the failed step ("test failed at step Run npm test").
+      - if: always()
+        uses: skipwise/skipwise/gate@v1
         with:
           plan: ${{ needs.plan.outputs.plan }}

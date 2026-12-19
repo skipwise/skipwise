@@ -20,8 +20,9 @@ Status: early (v1).
    `if: ${{ !cancelled() && !failure() && needs.plan.outputs.<check> != 'false' }}`.
 3. **Add a `gate` job** with `needs:` on every job and `if: always()`. It
    turns red if any job that ran failed or was cancelled, or if the run was
-   quick; green otherwise. Its last step, `skipwise/skipwise/gate@v1`, reads
-   the plan job's `plan` output. Make it the one required check if your
+   quick; green otherwise. Its last step, `skipwise/skipwise/gate@v1` with
+   `if: always()`, reads the plan job's `plan` output and names the failed
+   step when a job failed. Make it the one required check if your
    GitHub plan allows it.
 
 [`examples/workflow.yml`](examples/workflow.yml) is the whole setup, ready
@@ -300,11 +301,17 @@ test:
       uses: skipwise/skipwise/stop@v1
 ```
 
-- **Quick runs only.** The step works out the stage the same way the plan
-  job does, from the event and the head commit message (one GitHub API
-  read, no git). On a quick run it cancels the rest of this workflow run.
-  On a final run it does nothing and says so in the log, so a full run
-  always finishes and you see every failure before merge.
+- **Quick runs only, by default.** The step works out the stage the same
+  way the plan job does, from the event and the head commit message (one
+  GitHub API read, no git). On a quick run it cancels the rest of this
+  workflow run. On a final run it does nothing and says so in the log, so a
+  full run always finishes and you see every failure before merge.
+- **Full runs too, with `"stopOnFinal": true`** next to `checks`. Every
+  run, pushes to `main` and the merge queue included, stops after the first
+  failed job, so a slow check doesn't keep a runner busy on a run that is
+  already red. You see the first failure, not all of them. In a matrix, one
+  failed leg cancels the other legs too. Any value other than `true` or
+  `false` makes the config invalid, and every check runs.
 - **No inputs.** It needs `actions/checkout` earlier in the job (it reads
   `.skipwise.json`) and the job's token with `actions: write` (to cancel)
   and `contents: read` (to read the head commit). Setting `permissions:` on
@@ -316,7 +323,10 @@ test:
 - **The gate goes red, and still runs.** Jobs that were running end as
   cancelled, and jobs that had not started are skipped. The `gate` job has
   `if: always()`, so it still runs, sees the failed and cancelled jobs, and
-  turns red, which is right: the change failed. The dashboard report, the
+  turns red, which is right: the change failed. The job holding the failed
+  step also ends as cancelled, so the gate step (with `if: always()`, as in
+  the example) names it, as an error and in the job summary:
+  `test failed at step Run npm test`. The dashboard report, the
   gate's first step, still sends the run. Make `gate` the only required
   check, since a cancelled check would otherwise block the pull request on
   its own.
