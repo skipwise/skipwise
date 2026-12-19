@@ -9,8 +9,13 @@ type PlanUnit = {
   adopt?: number
 }
 
-// items: an item check's decision per item.
-type PlanCheck = PlanUnit & { items?: PlanUnit[] }
+// items: an item check's decision per item, but for those skipped as
+// unchanged; itemsTotal: its items in all; itemsSkipped: those left out.
+type PlanCheck = PlanUnit & {
+  items?: PlanUnit[]
+  itemsTotal?: number
+  itemsSkipped?: number
+}
 
 // The plan job's `plan` output: the decisions as one line of JSON, for the
 // gate. full: a quick run whose Skipwise-Run line had "+full".

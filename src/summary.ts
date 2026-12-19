@@ -1,4 +1,10 @@
 import { type ActionResult } from "./action.ts"
+import { NOT_CHANGED, unchanged } from "./planner.ts"
+
+// Item rows shown per item check; items skipped as unchanged fold into one.
+const MAX_ITEM_ROWS = 50
+
+const count = (n: number) => n.toLocaleString("en-US")
 
 function cell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll(/[\r\n]/g, " ")
@@ -43,14 +49,21 @@ export function summary(result: ActionResult): string {
     return `${lines.join("\n")}\n`
   }
   lines.push("| Check | Decision | Reason |", "| --- | --- | --- |")
+  const row = (name: string, decision: string, reason: string) =>
+    lines.push(`| ${cell(name)} | ${decision} | ${cell(reason)} |`)
   for (const c of decisions.checks) {
-    for (const [name, u] of [
-      [c.name, c] as const,
-      ...(c.items ?? []).map((i) => [`${c.name}: ${i.name}`, i] as const),
-    ]) {
-      lines.push(
-        `| ${cell(name)} | ${u.run ? "run" : "skip"} | ${cell(u.reason)} |`
-      )
+    row(c.name, c.run ? "run" : "skip", c.reason)
+    const items = c.items ?? []
+    const shown = items.filter((i) => !unchanged(i))
+    for (const i of shown.slice(0, MAX_ITEM_ROWS)) {
+      row(`${c.name}: ${i.name}`, i.run ? "run" : "skip", i.reason)
+    }
+    if (shown.length > MAX_ITEM_ROWS) {
+      row(`… and ${count(shown.length - MAX_ITEM_ROWS)} more`, "", "")
+    }
+    const folded = items.length - shown.length
+    if (folded > 0) {
+      row(`${c.name}: ${count(folded)} items`, "skip", NOT_CHANGED)
     }
   }
   return `${lines.join("\n")}\n`
