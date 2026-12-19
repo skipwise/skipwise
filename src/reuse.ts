@@ -6,7 +6,9 @@ import { apiJobs, checkRuns } from "./check-jobs.ts"
 import { SHA } from "./event.ts"
 import { changedFiles, git } from "./git.ts"
 import { type Env, errorText, githubRequest, type Run } from "./github.ts"
+import { itemStates } from "./item-results.ts"
 import { jobName, workflowPath } from "./job-graph.ts"
+import { itemKey } from "./planner.ts"
 
 // run: the older run where the check is still running; without it, it passed.
 type Passed = Record<string, { commit: string; files: string[]; run?: number }>
@@ -19,8 +21,8 @@ export type Earlier = { passed: Passed; open: number[] }
 type Pr = { number: number; headRef: string; headRepo: unknown }
 
 // What one plan run tested: its pull request, merge commit and the checks it
-// ran. Printed at the start of a log line, so file names in the summary table
-// cannot fake it.
+// ran, with each item it ran by itemKey. Printed at the start of a log line,
+// so file names in the summary table cannot fake it.
 type Tested = { pr: number; merge: string; ran: string[] }
 
 const TESTED = "Skipwise-Tested: "
@@ -160,7 +162,13 @@ function planJobName({ env, cwd }: Run): string {
 
 // Newest run first; per check, the newest run that has a result decides. A
 // check still running counts only in a run older than this one.
-async function search(run: Run, names: string[]): Promise<Earlier> {
+// checks: the checks without items; lists: each item check's items, each
+// decided on its own by itemKey.
+async function search(
+  run: Run,
+  checks: string[],
+  lists: Map<string, string[]>
+): Promise<Earlier> {
   const { env, cwd } = run
   const pr = readPr(run.event)
   const sha = env.GITHUB_SHA ?? ""
@@ -203,7 +211,10 @@ async function search(run: Run, names: string[]): Promise<Earlier> {
       runJobs(env, Number(r.id), signal, r === before ? previous : undefined)
     )
   )
-  const pending = new Set(names)
+  const items = [...lists].flatMap(([c, list]) =>
+    list.map((i) => itemKey(c, i))
+  )
+  const pending = new Set([...checks, ...items])
   const passed: [string, Passed[string]][] = []
   for (const [i, run] of runs.entries()) {
     if (pending.size === 0) break
@@ -212,21 +223,41 @@ async function search(run: Run, names: string[]): Promise<Earlier> {
     if (plan === undefined) continue
     const green: string[] = []
     const running = new Set<string>()
-    for (const name of pending) {
+    const undecided = items.some((n) => pending.has(n))
+    for (const name of checks.filter((n) => pending.has(n))) {
       const outcome = result(jobs, name)
       if (outcome === "failed") pending.delete(name)
       if (outcome === "success") green.push(name)
       if (outcome === "running" && older(run)) running.add(name)
     }
     green.push(...running)
-    // The log is read only when a job passed or runs; it counts only when
-    // the plan ran its check.
-    if (green.length === 0) continue
+    // The log is read only when a job passed or runs, or an item is still
+    // undecided; it counts only when the plan ran its check (or item).
+    if (green.length === 0 && !undecided) continue
     const log = await get(`/actions/jobs/${String(plan.id)}/logs`).then((r) =>
       r.text()
     )
     const tested = readTested(log)
     if (tested === undefined || tested.pr !== pr.number) continue
+    // Only the items this run's plan ran, and are still undecided.
+    const wanted = new Map(
+      [...lists].map(([c, list]) => [
+        c,
+        list.filter((i) => {
+          const key = itemKey(c, i)
+          return pending.has(key) && tested.ran.includes(key)
+        }),
+      ])
+    )
+    for (const state of await itemStates(get, jobs, wanted)) {
+      const key = itemKey(state.check, state.item)
+      if (state.is === "failed") pending.delete(key)
+      if (state.is === "passed") green.push(key)
+      if (state.is === "running" && older(run)) {
+        running.add(key)
+        green.push(key)
+      }
+    }
     const ran = green.filter((n) => tested.ran.includes(n))
     if (ran.length === 0) continue
     const files = changedSince(
@@ -250,14 +281,20 @@ async function search(run: Run, names: string[]): Promise<Earlier> {
 // Earlier passes on this pull request, and checks still running in older
 // runs, read with the job's own token. Only with "reusePassed": true; any
 // error means nothing is reused.
-export async function findPassed(run: Run): Promise<Earlier | undefined> {
+// lists: each item check's items (listItems).
+export async function findPassed(
+  run: Run,
+  lists: Map<string, string[]>
+): Promise<Earlier | undefined> {
   const { config } = run
   if (run.env.GITHUB_EVENT_NAME !== "pull_request") return undefined
   if (!config.ok || !config.reusePassed) return undefined
   try {
+    const plain = config.checks.filter((c) => c.items.length === 0)
     return await search(
       run,
-      config.checks.map((c) => c.name)
+      plain.map((c) => c.name),
+      lists
     )
   } catch (error) {
     console.log(`Skipwise reuses no earlier passes: ${errorText(error)}`)

@@ -24,3 +24,7 @@
   commit is fine: `git commit --allow-empty -m "run every check"`). Every
   check then runs on the final commit, and the `gate` check must be green
   before merging. After a quick run the gate stays red.
+
+- Wait for the `gate` check; its result is the answer, and its text names
+  what failed. A run marked cancelled after a failure was stopped early by
+  Skipwise, not by a person.

@@ -1,0 +1,20 @@
+name: Skipwise items
+description: Runs a command once per item (or once per group) of a Skipwise item check (a matrix job's group), keeps going after a failed item, and logs each item's result so later runs reuse the ones that passed.
+author: skipwise
+inputs:
+  items:
+    description: "The matrix job's items, the expression matrix.items: folders separated by spaces."
+    required: true
+  run:
+    description: The command to run once per item, in bash from the workspace, with the item's folder in ITEM. Use this or run-group.
+    default: ""
+  run-group:
+    description: The command to run once for the whole group, in bash from the workspace, with the items in ITEMS (separated by spaces). It may write "<item> passed" or "<item> failed" lines to the file at SKIPWISE_RESULTS; an item without a line takes the command's result. Use this or run.
+    default: ""
+branding:
+  icon: check-circle
+  color: green
+runs:
+  # Node 24 runs the TypeScript files directly, so there is no build step.
+  using: node24
+  main: ../src/item-step.ts

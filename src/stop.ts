@@ -15,8 +15,9 @@ import { prRuns, readPr, runJobs } from "./reuse.ts"
 const TIMEOUT_MS = 10_000
 
 // What the step did, for the log and the job summary. warning: nothing was
-// cancelled because Skipwise could not tell or could not cancel.
-export type Outcome = { text: string; warning: boolean }
+// cancelled because Skipwise could not tell or could not cancel. stopped: the
+// cause of the cancel, shown as an error at the top of the run.
+export type Outcome = { text: string; warning: boolean; stopped?: boolean }
 
 function unsure(text: string): Outcome {
   return { text: `Nothing cancelled: ${text}`, warning: true }
@@ -136,6 +137,12 @@ export async function stop(
     const named = failed.map((line) => `${line}. `).join("")
     say({ text: `${named}${text}`, warning: false })
     if (!cancel) return
+    const cause = failed.length > 0 ? failed.join("; ") : "a check failed"
+    say({
+      text: `${cause}; the run shows as cancelled because Skipwise stopped it early`,
+      warning: false,
+      stopped: true,
+    })
     await githubRequest(
       env,
       `/actions/runs/${env.GITHUB_RUN_ID}/cancel`,
@@ -161,7 +168,11 @@ async function main(): Promise<void> {
   await stop(
     env,
     env.GITHUB_WORKSPACE ?? process.cwd(),
-    ({ text, warning }) => {
+    ({ text, warning, stopped = false }) => {
+      if (stopped) {
+        console.log(`::error title=Skipwise stopped the run::${text}`)
+        return
+      }
       console.log(warning ? `::warning::${text}` : text)
       if (summary) appendFileSync(summary, `${text}\n\n`)
     }
