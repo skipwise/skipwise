@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { apiJobs, checkJob } from "./check-jobs.ts"
+import { apiJobs, baseName, checkJob } from "./check-jobs.ts"
 
 const at = (s: number) => `2026-12-15T10:00:0${s}Z`
 
@@ -90,4 +90,14 @@ test("a check run as a step reports the step, in its job", () => {
   })
   // Steps named tests in two jobs: which one is the check can't be told.
   assert.equal(checkJob("tests", JOBS), undefined)
+})
+
+test("a matrix job's name, whole or cut short by GitHub", () => {
+  assert.equal(baseName("test (24)"), "test")
+  assert.equal(
+    baseName("idle-cpu (components/a components/b compo..."),
+    "idle-cpu"
+  )
+  assert.equal(baseName("lint"), "lint")
+  assert.equal(baseName("build (x) extra"), "build (x) extra")
 })
