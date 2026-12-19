@@ -600,3 +600,87 @@ test("a third push adopts from the first run and cancels the middle one", async 
     fake.close()
   }
 })
+
+test("items: each one reuses its own newest result; a failed item reruns", async () => {
+  const items = { "comp/a/x": "1", "comp/b/x": "1", "comp/c/x": "1" }
+  const r = repo({
+    first: { ...items, "test/a.ts": "2" },
+    next: { "comp/a/x": "2" },
+  })
+  const config = { reusePassed: true, checks: { ui: { items: ["comp/*"] } } }
+  writeFileSync(join(r.clone, ".skipwise.json"), JSON.stringify(config))
+  const tested = JSON.stringify({
+    pr: 7,
+    merge: r.m0,
+    ran: ["ui"],
+    items: { ui: ["comp/a", "comp/b", "comp/c"] },
+  })
+  const line = (item: string, passed: boolean) =>
+    `2026-12-19T00:00:02Z Skipwise-Item: ${JSON.stringify({ item, passed })}`
+  const { passed } = await passedWith(r, {
+    ...earlier(r),
+    jobs: [
+      { id: 101, name: "plan", status: "completed", conclusion: "success" },
+      { id: 102, name: "ui (comp/a comp/b)", status: "completed" },
+      { id: 103, name: "ui (comp/c)", status: "completed" },
+    ],
+    log: [
+      `2026-12-19T00:00:01Z Skipwise-Tested: ${tested}`,
+      line("comp/a", true),
+      line("comp/b", true),
+      line("comp/c", false),
+    ].join("\n"),
+  })
+  assert.deepEqual(passed, {
+    "ui comp/a": { commit: r.h0, files: ["comp/a/x"] },
+    "ui comp/b": { commit: r.h0, files: ["comp/a/x"] },
+  })
+  const result = decideRun(readRun(env(r, ""), r.clone), passed)
+  assert.deepEqual(
+    result.plan.checks[0]?.items?.map((i) => [i.name, i.run]),
+    [
+      ["comp/a", true],
+      ["comp/b", false],
+      ["comp/c", true],
+    ]
+  )
+  const lines = outputs(result).split("\n")
+  assert.equal(lines[0], `ui=${JSON.stringify(["comp/a", "comp/c"])}`)
+})
+
+test("items: an item planned in an older run whose job still runs is adopted", async () => {
+  const items = { "comp/a/x": "1", "comp/b/x": "1" }
+  const r = repo({ first: items, next: { "comp/a/x": "2" } })
+  const config = { reusePassed: true, checks: { ui: { items: ["comp/*"] } } }
+  writeFileSync(join(r.clone, ".skipwise.json"), JSON.stringify(config))
+  const tested = JSON.stringify({
+    pr: 7,
+    merge: r.m0,
+    ran: ["ui"],
+    items: { ui: ["comp/a", "comp/b"] },
+  })
+  const { passed } = await passedWith(r, {
+    ...earlier(r),
+    runs: [
+      { id: 11, run_number: 11, head_sha: r.h0, head_repository: { id: 1 } },
+    ],
+    jobs: [
+      { id: 101, name: "plan", status: "completed", conclusion: "success" },
+      { id: 102, name: "ui (comp/a comp/b)", status: "in_progress" },
+    ],
+    log: `2026-12-19T00:00:01Z Skipwise-Tested: ${tested}`,
+  })
+  assert.deepEqual(passed, {
+    "ui comp/a": { commit: r.h0, files: ["comp/a/x"], run: 11 },
+    "ui comp/b": { commit: r.h0, files: ["comp/a/x"], run: 11 },
+  })
+  const result = decideRun(readRun(env(r, ""), r.clone), passed)
+  assert.deepEqual(
+    result.plan.checks[0]?.items?.map((i) => [i.name, i.run, i.adopt]),
+    [
+      ["comp/a", true, undefined],
+      ["comp/b", false, 11],
+    ]
+  )
+  assert.deepEqual(adoptedRuns(result), [11])
+})

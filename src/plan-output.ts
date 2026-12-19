@@ -2,12 +2,15 @@ import { isRecord } from "./config.ts"
 
 // adopt: the older run whose still-running check this one takes the result
 // of; the gate waits for it.
-type PlanCheck = {
+type PlanUnit = {
   name: string
   decision: "run" | "skip"
   reason: string
   adopt?: number
 }
+
+// items: an item check's decision per item.
+type PlanCheck = PlanUnit & { items?: PlanUnit[] }
 
 // The plan job's `plan` output: the decisions as one line of JSON, for the
 // gate. full: a quick run whose Skipwise-Run line had "+full".
@@ -18,7 +21,7 @@ export type PlanOutput = {
   checks: PlanCheck[]
 }
 
-function readCheck(value: unknown): PlanCheck | undefined {
+function readUnit(value: unknown): PlanUnit | undefined {
   if (!isRecord(value)) return undefined
   const { name, decision, reason, adopt } = value
   if (
@@ -32,6 +35,15 @@ function readCheck(value: unknown): PlanCheck | undefined {
   return typeof adopt === "number" && Number.isSafeInteger(adopt)
     ? { name, decision, reason, adopt }
     : undefined
+}
+
+function readCheck(value: unknown): PlanCheck | undefined {
+  const check = readUnit(value)
+  const raw = isRecord(value) ? value.items : undefined
+  if (check === undefined || raw === undefined) return check
+  if (!Array.isArray(raw)) return undefined
+  const items = raw.map(readUnit)
+  return items.every((i) => i !== undefined) ? { ...check, items } : undefined
 }
 
 // undefined when the text is not a Skipwise plan.

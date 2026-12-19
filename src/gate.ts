@@ -3,6 +3,13 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { isRecord } from "./config.ts"
 import { startFull } from "./full.ts"
+import {
+  type Adopted,
+  adoptedChecks,
+  adoptedOutcome,
+  itemsRan,
+  type Outcome,
+} from "./gate-items.ts"
 import { type Env, errorText } from "./github.ts"
 import { type PlanOutput, readPlan } from "./plan-output.ts"
 import { report } from "./report.ts"
@@ -11,9 +18,6 @@ import { result, runJobs } from "./reuse.ts"
 const POLL_MS = 30_000
 const TIMEOUT_MS = 10_000
 const MAX_MISSES = 3
-
-// A check this run took from an older run where it was still running.
-type Adopted = { name: string; run: number }
 
 // What the gate job's `needs` say: the jobs that failed or were cancelled,
 // each job's result by id, and the plan from the one whose `plan` output is
@@ -105,16 +109,21 @@ async function waitAdopted(
   say: Say,
   pollMs: number
 ): Promise<boolean> {
-  for (const { name, run } of adopted) {
-    say(`Waiting for ${name} in run ${run}, which tests the same files.`)
+  const label = (a: Adopted) =>
+    a.items === undefined ? a.name : `${a.name}: ${a.items.join(", ")}`
+  for (const a of adopted) {
+    say(`Waiting for ${label(a)} in run ${a.run}, which tests the same files.`)
   }
   for (const run of new Set(adopted.map((a) => a.run))) {
-    const names = adopted.filter((a) => a.run === run).map((a) => a.name)
+    const group = adopted.filter((a) => a.run === run)
     let misses = 0
     for (;;) {
-      let jobs: Record<string, unknown>[]
+      let outcomes: { name: string; is: Outcome }[]
       try {
-        jobs = await runJobs(env, run, AbortSignal.timeout(TIMEOUT_MS))
+        const jobs = await runJobs(env, run, AbortSignal.timeout(TIMEOUT_MS))
+        outcomes = await Promise.all(
+          group.map((a) => adoptedOutcome(env, jobs, a))
+        )
         misses = 0
       } catch (error) {
         // A long wait outlasts a passing GitHub hiccup; three misses in a
@@ -130,7 +139,6 @@ async function waitAdopted(
         )
         return false
       }
-      const outcomes = names.map((name) => ({ name, is: result(jobs, name) }))
       const bad = outcomes.find((o) => o.is === "failed" || o.is === "none")
       if (bad !== undefined) {
         say(
@@ -144,7 +152,7 @@ async function waitAdopted(
       if (outcomes.every((o) => o.is === "success")) break
       await sleep(pollMs)
     }
-    for (const name of names) say(`${name} passed in run ${run}.`)
+    for (const a of group) say(`${label(a)} passed in run ${run}.`)
   }
   return true
 }
@@ -254,6 +262,8 @@ export async function gate(
     say("The gate step needs the input `needs: ${{ toJSON(needs) }}`.", true)
     return false
   }
+  const itemsOk =
+    needs.plan === undefined || (await itemsRan(env, needs.plan, say))
   if (await runFailed(env, needs.bad, say)) return false
   const { plan } = needs
   if (plan === undefined) {
@@ -267,10 +277,8 @@ export async function gate(
     (c) => c.decision === "run" && c.adopt === undefined
   )
   const names = planned.map((c) => c.name)
-  if (!(await plannedRan(env, needs, names, say))) return false
-  const adopted = plan.checks.flatMap(({ name, adopt }) =>
-    adopt === undefined ? [] : [{ name, run: adopt }]
-  )
+  if (!(await plannedRan(env, needs, names, say)) || !itemsOk) return false
+  const adopted = adoptedChecks(plan)
   if (!(await waitAdopted(env, adopted, say, pollMs))) return false
   if (plan.full) {
     await startFull(env, say)

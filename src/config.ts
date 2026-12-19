@@ -6,11 +6,15 @@ export const CONFIG_FILE = ".skipwise.json"
 // A check name GitHub can take as a step output.
 export const OUTPUT_NAME = /^[A-Za-z0-9_-]+$/
 
+// items: folder patterns, each matching folder one item of the check (none:
+// not an item check); perJob: items per matrix job.
 export type Check = {
   name: string
   paths: string[]
   always: boolean
   needs: string[]
+  items: string[]
+  perJob: number
 }
 
 // A setting the Skipwise-Run line may pick, such as runner=big; default when
@@ -30,7 +34,7 @@ export type ConfigResult =
     }
   | { ok: false; reason: string; names: string[] }
 
-const CHECK_KEYS = new Set(["paths", "always", "needs"])
+const CHECK_KEYS = new Set(["paths", "always", "needs", "items", "perJob"])
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -51,20 +55,37 @@ function parseCheck(name: string, raw: unknown): Check | string {
   if (!isRecord(raw)) return `check "${name}" is not an object`
   const extra = Object.keys(raw).find((key) => !CHECK_KEYS.has(key))
   if (extra !== undefined) return `check "${name}" has unknown key "${extra}"`
-  const { paths = [], always = false, needs = [] } = raw
+  const { paths = [], always = false, needs = [], items = [], perJob } = raw
   if (!isNameList(paths)) {
     return `check "${name}" paths must be a list of file patterns`
   }
   if (typeof always !== "boolean") {
     return `check "${name}" always must be true or false`
   }
-  if (paths.length === 0 && !always) {
-    return `check "${name}" needs paths or always: true`
+  if (!isNameList(items)) {
+    return `check "${name}" items must be a list of folder patterns`
+  }
+  if (paths.length === 0 && !always && items.length === 0) {
+    return `check "${name}" needs paths, items or always: true`
   }
   if (!isNameList(needs)) {
     return `check "${name}" needs must be a list of check names`
   }
-  return { name, paths, always, needs }
+  if (
+    perJob !== undefined &&
+    (items.length === 0 || !Number.isSafeInteger(perJob) || Number(perJob) < 1)
+  ) {
+    return `check "${name}" perJob must be a whole number from 1, with items`
+  }
+  const folders = items.map((p) => p.replace(/\/+$/, ""))
+  return {
+    name,
+    paths,
+    always,
+    needs,
+    items: folders,
+    perJob: Number(perJob ?? 1),
+  }
 }
 
 const VALUE = /^[^\s,=]+$/

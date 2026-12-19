@@ -93,7 +93,7 @@ function merge(jobs: Timed[]): CheckJob {
 }
 
 // "test (24)" -> "test": GitHub names a matrix job's legs "<job> (a, b)".
-const baseName = (job: string) => job.replace(/ \(.*\)$/, "")
+export const baseName = (job: string) => job.replace(/ \(.*\)$/, "")
 
 /**
  * What ran a check in this run: the job named like it or its matrix jobs;

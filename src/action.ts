@@ -1,10 +1,11 @@
 import { appendFileSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { OUTPUT_NAME } from "./config.ts"
+import { type Check, OUTPUT_NAME } from "./config.ts"
 import { hintStage, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Env, errorText, readRun, type Run } from "./github.ts"
+import { groups, itemErrors, listItems, ranItems } from "./items.ts"
 import { jobOutputs, workflowPath } from "./job-graph.ts"
 import { type PlanOutput } from "./plan-output.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
@@ -21,7 +22,8 @@ const LOCAL_WORKFLOW =
 // never final, even when every check ran. hint is
 // the agent's Skipwise-Run list on a quick run; full: the line also had
 // "+full", so the gate starts the full run when this quick run passes. vars:
-// each declared var's value, and the line's key=value words not used.
+// each declared var's value, and the line's key=value words not used. items:
+// per item check, its item folders.
 export type ActionResult = {
   why: string
   final: boolean
@@ -29,6 +31,7 @@ export type ActionResult = {
   hint?: string[]
   full?: boolean
   vars?: PickedVars
+  items?: Map<string, string[]>
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -73,6 +76,8 @@ function planRun(
       ? baseVars(cwd, stage.range)
       : undefined
   const vars = config.ok ? pickVars(config.vars, words, base) : undefined
+  const lists = config.ok ? listItems(cwd, config.checks) : new Map()
+  const items = Object.fromEntries(lists)
   if (decided.final) {
     const { why } = decided
     // A push diff covers only that push, not the whole branch, so only a
@@ -87,8 +92,10 @@ function planRun(
         changedFiles,
         passed,
         workflowFiles: workflows,
+        items,
       }),
       vars,
+      items: lists,
     }
   }
   const { why, hint, full, changes: read } = decided
@@ -101,10 +108,12 @@ function planRun(
       hint,
       passed,
       workflowFiles: workflows,
+      items,
     }),
     hint,
     full,
     vars,
+    items: lists,
   }
 }
 
@@ -172,6 +181,12 @@ export function summary(result: ActionResult): string {
   for (const c of decisions.checks) {
     const decision = c.run ? "run" : "skip"
     lines.push(`| ${cell(c.name)} | ${decision} | ${cell(c.reason)} |`)
+    for (const i of c.items ?? []) {
+      const item = `${c.name}: ${i.name}`
+      lines.push(
+        `| ${cell(item)} | ${i.run ? "run" : "skip"} | ${cell(i.reason)} |`
+      )
+    }
   }
   return `${lines.join("\n")}\n`
 }
@@ -192,23 +207,40 @@ function planOutput({
       decision: c.run ? "run" : "skip",
       reason: c.reason,
       adopt: c.adopt,
+      items: c.items?.map((i) => ({
+        name: i.name,
+        decision: i.run ? "run" : "skip",
+        reason: i.reason,
+        adopt: i.adopt,
+      })),
     })),
   }
 }
 
 // The older runs whose still-running checks this run takes the results of.
 export function adoptedRuns({ plan: result }: ActionResult): number[] {
-  return [...new Set(result.checks.flatMap((c) => c.adopt ?? []))]
+  const units = result.checks.flatMap((c) => [c, ...(c.items ?? [])])
+  return [...new Set(units.flatMap((u) => u.adopt ?? []))]
 }
 
 // "true" runs a check's job and empty skips it, so a job reads
-// `if: needs.plan.outputs.<check>`. A name GitHub cannot take as an output
-// gets no line; unreachable fails the plan job for it. Each var's value
-// follows, such as `runs-on: ${{ needs.plan.outputs.runner }}`.
-export function outputs(result: ActionResult): string {
+// `if: needs.plan.outputs.<check>`; an item check that runs gets its items
+// to run instead, as a JSON list of groups for `strategy.matrix`. A name
+// GitHub cannot take as an output gets no line; unreachable fails the plan
+// job for it. Each var's value follows, such as
+// `runs-on: ${{ needs.plan.outputs.runner }}`.
+export function outputs(result: ActionResult, checks: Check[] = []): string {
+  const ran = ranItems(result.plan)
+  const value = (name: string, run: boolean): string => {
+    const items = ran[name]
+    if (!run) return ""
+    if (items === undefined) return "true"
+    const perJob = checks.find((c) => c.name === name)?.perJob ?? 1
+    return JSON.stringify(groups(items, perJob))
+  }
   const lines = result.plan.checks
     .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "plan")
-    .map((c) => `${c.name}=${c.run ? "true" : ""}\n`)
+    .map((c) => `${c.name}=${value(c.name, c.run)}\n`)
   for (const v of result.vars?.values ?? [])
     lines.push(`${v.name}=${v.value}\n`)
   return `${lines.join("")}plan=${JSON.stringify(planOutput(result))}\n`
@@ -251,10 +283,11 @@ export function unreachable(
       ),
     }
   }
+  const items = itemErrors(result.items ?? new Map())
   const have = planJobOutputs(run)
   if (have === undefined) {
     return {
-      errors: [],
+      errors: items,
       warning:
         "Skipwise could not read the plan job's outputs from the workflow file, so it did not check that every check has one.",
     }
@@ -262,14 +295,13 @@ export function unreachable(
   const id = run.env.GITHUB_ACTION ?? ""
   const step = id === "" || id.startsWith("__") ? "skipwise" : id
   const vars = result.vars?.values.map((v) => v.name) ?? []
-  return {
-    errors: ["plan", ...names, ...vars]
-      .filter((n) => !have.includes(n))
-      .map(
-        (n) =>
-          `The plan job has no output "${n}": add \`${n}: \${{ steps.${step}.outputs.${n} }}\` under its outputs.`
-      ),
-  }
+  const missing = ["plan", ...names, ...vars]
+    .filter((n) => !have.includes(n))
+    .map(
+      (n) =>
+        `The plan job has no output "${n}": add \`${n}: \${{ steps.${step}.outputs.${n} }}\` under its outputs.`
+    )
+  return { errors: [...items, ...missing] }
 }
 
 async function main(): Promise<void> {
@@ -278,14 +310,18 @@ async function main(): Promise<void> {
   const earlier = await findPassed(run)
   const result = decideRun(run, earlier?.passed)
   const text = summary(result)
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
+  if (env.GITHUB_OUTPUT)
+    appendFileSync(
+      env.GITHUB_OUTPUT,
+      outputs(result, run.config.ok ? run.config.checks : [])
+    )
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
   for (const ignored of ignoredText(result)) {
     console.log(`::warning::${ignored}`)
   }
   const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
-  const tested = testedLine(run, ran)
+  const tested = testedLine(run, ran, ranItems(result.plan))
   if (tested !== undefined) console.log(tested)
   const [cancelled, live] = await Promise.all([
     cancelRuns(env, earlier?.open ?? [], adoptedRuns(result)),

@@ -75,7 +75,7 @@ test("fail open: check with neither paths nor always runs everything", () => {
   const config = { checks: { style: {}, types: { paths: ["*.ts"] } } }
   const result = plan({ config, changedFiles: ["a.ts"], stage: "quick" })
   assert.equal(result.runAll, true)
-  assert.match(result.reason ?? "", /needs paths or always/)
+  assert.match(result.reason ?? "", /needs paths, items or always/)
 })
 
 test("unknown hint names are ignored and listed; known ones still narrow", () => {

@@ -9,7 +9,18 @@ import {
 
 // adopt: the older run whose still-running job this check takes the result
 // of; the gate waits for it.
-type Decision = { name: string; run: boolean; reason: string; adopt?: number }
+type Unit = { name: string; run: boolean; reason: string; adopt?: number }
+
+// items: an item check's decision per item, the check runs when one does.
+type Decision = Unit & { items?: Unit[] }
+
+// What separates an item check's name from an item's folder in the planner's
+// names for items (and in passed); neither may hold a space.
+const ITEM_SEP = " "
+
+export function itemKey(check: string, item: string): string {
+  return `${check}${ITEM_SEP}${item}`
+}
 
 // ignored: names in the hint that are not checks.
 export type Plan = {
@@ -54,7 +65,7 @@ function undot(path: string): string {
   return path.replaceAll(/(^|\/)\./g, "$1")
 }
 
-function matches(file: string, pattern: string): boolean {
+export function matches(file: string, pattern: string): boolean {
   return matchesGlob(file, pattern) || matchesGlob(undot(file), undot(pattern))
 }
 
@@ -138,7 +149,7 @@ function addNeeds(checks: Check[], decisions: Decision[]): void {
       const decision = byName.get(need)
       if (decision === undefined || decision.run) continue
       decision.run = true
-      decision.reason = `needed by ${name}`
+      decision.reason = `needed by ${name.split(ITEM_SEP)[0] ?? name}`
       delete decision.adopt
       queue.push(need)
     }
@@ -191,14 +202,81 @@ function finalAll(
   return { runAll: false, checks: all.checks }
 }
 
+// Per item check, its item folders; anything malformed is no items.
+function readItems(value: unknown): Map<string, string[]> {
+  const lists = new Map<string, string[]>()
+  if (!isRecord(value)) return lists
+  for (const [name, items] of Object.entries(value)) {
+    if (isStringList(items)) lists.set(name, items)
+  }
+  return lists
+}
+
+// Each item of an item check becomes a check of its own: its folder plus
+// the check's paths, which every item shares. A check that needs an item
+// check needs each of its items.
+function expand(checks: Check[], lists: Map<string, string[]>): Check[] {
+  const units = (name: string): string[] => {
+    const check = checks.find((c) => c.name === name)
+    if (check === undefined || check.items.length === 0) return [name]
+    return (lists.get(name) ?? []).map((item) => itemKey(name, item))
+  }
+  return checks.flatMap((check) => {
+    const needs = check.needs.flatMap(units)
+    if (check.items.length === 0) return [{ ...check, needs }]
+    return (lists.get(check.name) ?? []).map((item) => ({
+      ...check,
+      name: itemKey(check.name, item),
+      paths: [...check.paths, `${item}/**`],
+      needs,
+      items: [],
+    }))
+  })
+}
+
+// Back to one decision per check: an item check runs when one of its items
+// does, and gives that item's reason (or its first item's).
+function fold(
+  result: Plan,
+  checks: Check[],
+  lists: Map<string, string[]>
+): Plan {
+  const byName = new Map(result.checks.map((d) => [d.name, d]))
+  const decisions = checks.map((check): Decision => {
+    const { name } = check
+    if (check.items.length === 0) {
+      return byName.get(name) ?? { name, run: true, reason: "not planned" }
+    }
+    const items = (lists.get(name) ?? []).flatMap((item) => {
+      const unit = byName.get(itemKey(name, item))
+      return unit === undefined ? [] : [{ ...unit, name: item }]
+    })
+    const shown = items.find((i) => i.run) ?? items[0]
+    if (shown === undefined) {
+      return { name, run: false, reason: "no folder matches its items", items }
+    }
+    return { name, run: shown.run, reason: shown.reason, items }
+  })
+  return { ...result, checks: decisions }
+}
+
 // Takes the parsed .skipwise.json and the rest of the input as read; anything
-// it cannot read runs every check.
+// it cannot read runs every check. items: per item check, its item folders.
 export function plan(config: ConfigResult, input: unknown): Plan {
-  let names: string[] = []
+  if (!config.ok) return runAll(config.names, config.reason)
+  const lists = readItems(isRecord(input) ? input.items : undefined)
+  const units = expand(config.checks, lists)
+  return fold(planUnits(config, units, input), config.checks, lists)
+}
+
+function planUnits(
+  config: ConfigResult & { ok: true },
+  checks: Check[],
+  input: unknown
+): Plan {
+  const names = checks.map((c) => c.name)
   try {
     const body = isRecord(input) ? input : {}
-    if (!config.ok) return runAll(config.names, config.reason)
-    names = config.checks.map((c) => c.name)
     const passed = config.reusePassed ? readPassed(body.passed) : undefined
     const workflows =
       isStringList(body.workflowFiles) && body.workflowFiles.length > 0
@@ -209,12 +287,12 @@ export function plan(config: ConfigResult, input: unknown): Plan {
     // never narrows it.
     if (body.stage === "final") {
       if (!config.skipOnFinal || body.changedFiles === undefined) {
-        return finalAll(config.checks, names, body.changedFiles, passed, rules)
+        return finalAll(checks, names, body.changedFiles, passed, rules)
       }
       return planQuick(
         body.changedFiles,
         undefined,
-        config.checks,
+        checks,
         names,
         passed,
         rules
@@ -229,12 +307,16 @@ export function plan(config: ConfigResult, input: unknown): Plan {
     }
     // Unknown names are ignored (the final run is the safety net); with none
     // left, the hint is like an empty Skipwise-Run line.
-    const known = hint?.filter((h) => names.includes(h))
-    const ignored = hint?.filter((h) => !names.includes(h)) ?? []
+    const checkNames = config.checks.map((c) => c.name)
+    const known = hint?.filter((h) => checkNames.includes(h))
+    const ignored = hint?.filter((h) => !checkNames.includes(h)) ?? []
+    const narrow = known?.flatMap((h) =>
+      names.filter((n) => n === h || n.startsWith(itemKey(h, "")))
+    )
     const result = planQuick(
       body.changedFiles,
-      known,
-      config.checks,
+      narrow,
+      checks,
       names,
       passed,
       rules
