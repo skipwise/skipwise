@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { decideRun, outputs, summary, unreachable } from "./action.ts"
+import { decideRun, outputs, unreachable } from "./action.ts"
+import { summary } from "./summary.ts"
 import { parseConfig } from "./config.ts"
 import { readRun } from "./github.ts"
 import { itemErrors } from "./items.ts"
@@ -199,4 +200,12 @@ test("action: lists items from git, outputs the groups to run and the items in t
     /\| ui: comp\/b \| run \| comp\/b\/x\.ts changed \|/
   )
   assert.deepEqual(unreachable(run, result).errors, [])
+})
+
+test("fail open: an item check whose items were not given runs", () => {
+  const result = planWith(parseConfig(CONFIG), { stage: "final" })
+  assert.deepEqual(
+    [result.checks[1]?.run, result.checks[1]?.reason],
+    [true, "its items were not given"]
+  )
 })

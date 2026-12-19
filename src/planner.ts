@@ -257,8 +257,12 @@ function fold(
       return unit === undefined ? [] : [{ ...unit, name: item }]
     })
     const shown = items.find((i) => i.run) ?? items[0]
+    // Without its list it can't skip safely; an empty list has no item to
+    // run (and fails the plan job).
     if (shown === undefined) {
-      return { name, run: false, reason: "no folder matches its items", items }
+      return lists.has(name)
+        ? { name, run: false, reason: "no folder matches its items", items }
+        : { name, run: true, reason: "its items were not given", items }
     }
     return { name, run: shown.run, reason: shown.reason, items }
   })

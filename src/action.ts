@@ -6,6 +6,7 @@ import { hintStage, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Env, errorText, readRun, type Run } from "./github.ts"
 import {
+  allGroups,
   itemErrors,
   itemLists,
   listItems,
@@ -15,6 +16,7 @@ import {
 import { jobOutputs, workflowPath } from "./job-graph.ts"
 import { type PlanOutput } from "./plan-output.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
+import { ignoredText, summary } from "./summary.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { cancelRuns } from "./supersede.ts"
@@ -136,8 +138,9 @@ export function decideRun(
     const { reason, names } = config
     return { why: reason, final: true, plan: runAll(names, reason) }
   }
+  let listed = lists
   try {
-    const listed = lists ?? listItems(run.cwd, config.checks)
+    listed ??= listItems(run.cwd, config.checks)
     const result = planRun(run, passed, listed)
     const groups = runGroups(result.plan, config.checks)
     return { ...result, items: listed, groups }
@@ -145,63 +148,16 @@ export function decideRun(
     const names = config.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
     const vars = pickVars(config.vars, [], undefined)
-    return { why: reason, final: true, plan: runAll(names, reason), vars }
-  }
-}
-
-function cell(text: string): string {
-  return text.replaceAll("|", "\\|").replaceAll(/[\r\n]/g, " ")
-}
-
-// Shown in the summary and as log warnings.
-function ignoredText({ plan: result, vars }: ActionResult): string[] {
-  const lines: string[] = []
-  if (result.ignored !== undefined) {
-    lines.push(
-      `Skipwise-Run names that are not checks, ignored: ${result.ignored.join(", ")}`
-    )
-  }
-  if (vars !== undefined && vars.ignored.length > 0) {
-    lines.push(`Skipwise-Run vars ignored: ${vars.ignored.join(", ")}`)
-  }
-  return lines
-}
-
-function varsText({ vars }: ActionResult): string | undefined {
-  if (vars === undefined || vars.values.length === 0) return undefined
-  const values = vars.values.map(
-    (v) => `${v.name}=${v.value}${v.from === "hint" ? " (from the hint)" : ""}`
-  )
-  return `Vars: ${values.join(", ")}`
-}
-
-export function summary(result: ActionResult): string {
-  const { why, plan: decisions } = result
-  const lines = [`### Skipwise: ${cell(why)}`, ""]
-  for (const ignored of ignoredText(result)) {
-    lines.push(`**Warning:** ${cell(ignored)}`, "")
-  }
-  const vars = varsText(result)
-  if (vars !== undefined) lines.push(cell(vars), "")
-  if (decisions.runAll && decisions.reason !== why) {
-    lines.push(`Every check runs: ${cell(decisions.reason ?? "")}`, "")
-  }
-  if (decisions.checks.length === 0) {
-    lines.push("No checks were read, so every job runs.")
-    return `${lines.join("\n")}\n`
-  }
-  lines.push("| Check | Decision | Reason |", "| --- | --- | --- |")
-  for (const c of decisions.checks) {
-    for (const [name, u] of [
-      [c.name, c] as const,
-      ...(c.items ?? []).map((i) => [`${c.name}: ${i.name}`, i] as const),
-    ]) {
-      lines.push(
-        `| ${cell(name)} | ${u.run ? "run" : "skip"} | ${cell(u.reason)} |`
-      )
+    // Every item of an item check runs, when its items could be listed.
+    const groups = listed && allGroups(listed, config.checks)
+    return {
+      why: reason,
+      final: true,
+      plan: runAll(names, reason),
+      vars,
+      groups,
     }
   }
-  return `${lines.join("\n")}\n`
 }
 
 const unit = ({ name, run, reason, adopt }: Plan["checks"][number]) => ({
@@ -244,8 +200,7 @@ export function adoptedRuns({ plan: result }: ActionResult): number[] {
 export function outputs(result: ActionResult): string {
   const value = (name: string, run: boolean): string => {
     const groups = result.groups?.[name]
-    if (!run) return ""
-    return groups === undefined ? "true" : JSON.stringify(groups)
+    return !run ? "" : groups ? JSON.stringify(groups) : "true"
   }
   const lines = result.plan.checks
     .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "plan")

@@ -91,6 +91,19 @@ export function runGroups(
   return out
 }
 
+/** Per item check, every item, perJob to a group. */
+export function allGroups(
+  lists: Map<string, string[]>,
+  checks: Check[]
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const check of checks) {
+    const items = lists.get(check.name)
+    if (items !== undefined) out[check.name] = groups(items, check.perJob)
+  }
+  return out
+}
+
 /** The checks that run here, and each item that runs here by itemKey. */
 export function ranUnits(plan: Plan): string[] {
   return plan.checks.flatMap((c) =>

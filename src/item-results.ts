@@ -54,10 +54,16 @@ async function itemResults(
     (j) => typeof j.name === "string" && baseName(j.name) === check
   )
   const finished = own.filter((j) => j.status === "completed")
+  // A skipped job has no log; one that can't be read counts as no lines.
   const logs = await Promise.all(
-    finished.map((j) =>
-      get(`/actions/jobs/${String(j.id)}/logs`).then((r) => r.text())
-    )
+    finished
+      .filter((j) => j.conclusion !== "skipped")
+      .map((j) =>
+        get(`/actions/jobs/${String(j.id)}/logs`).then(
+          (r) => r.text(),
+          () => ""
+        )
+      )
   )
   const done = new Map<string, boolean>()
   for (const log of logs) {

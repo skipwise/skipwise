@@ -51,12 +51,14 @@ export function adoptedChecks(plan: PlanOutput): Adopted[] {
 }
 
 // Every item the plan ran here needs a passed line from the items step in
-// this run; each one that failed or has none is named, red. Without the jobs
-// API it is a warning, and the jobs' results decide.
+// this run; each one that failed is named, red, and so is each one with no
+// line when no job failed (else a failed or stopped job explains it).
+// Without the jobs API it is a warning, and the jobs' results decide.
 export async function itemsRan(
   env: Env,
   plan: PlanOutput,
-  say: Say
+  say: Say,
+  nameMissing: boolean
 ): Promise<boolean> {
   const expected = new Map(
     plan.checks.flatMap(({ name, decision, items }) =>
@@ -79,7 +81,8 @@ export async function itemsRan(
     return true
   }
   const bad = states.filter((s) => s.is !== "passed")
-  for (const state of bad) {
+  const named = nameMissing ? bad : bad.filter((s) => s.is === "failed")
+  for (const state of named) {
     say(
       state.is === "failed"
         ? `${label(state)} failed.`

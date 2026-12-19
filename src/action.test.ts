@@ -4,7 +4,8 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { decideRun, outputs, summary, unreachable } from "./action.ts"
+import { decideRun, outputs, unreachable } from "./action.ts"
+import { summary } from "./summary.ts"
 import { readRun } from "./github.ts"
 import { shallowRepo } from "./test-repo.ts"
 
@@ -238,6 +239,18 @@ test("fail open: a git error runs every check", () => {
   assert.deepEqual(
     result.plan.checks.map((c) => c.run),
     [true, true, true]
+  )
+})
+
+test("fail open: a git error runs every item of an item check", () => {
+  const config = { checks: { ui: { items: ["comp/*"], perJob: 2 } } }
+  const files = { "comp/a/x": "1", "comp/b/x": "1", "comp/c/x": "1" }
+  const { clone, env } = setup(config, "d".repeat(40), { files })
+  const result = decideRun(readRun(env, clone))
+  assert.match(result.plan.reason ?? "", /skipwise error/)
+  assert.equal(
+    outputs(result).split("\n")[0],
+    `ui=${JSON.stringify(["comp/a comp/b", "comp/c"])}`
   )
 })
 

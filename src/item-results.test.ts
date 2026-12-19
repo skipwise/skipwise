@@ -165,19 +165,22 @@ const UI_JOBS = [
   { id: 2, name: "ui (c)", status: "completed", conclusion: "success" },
 ]
 
-test("the gate names a failed item and an item without a result", async () => {
-  const { green, said } = await verdict(
-    [run("a"), run("b"), run("c")],
-    "failure",
-    UI_JOBS,
-    [],
-    { "1": stamp(itemLine("a", true)) + "\n" + stamp(itemLine("b", false)) }
-  )
-  assert.equal(green, false)
-  assert.ok(said.includes("ui: b failed."), said.join("\n"))
-  assert.ok(
+test("the gate names a failed item, and an item without a result when no job failed", async () => {
+  const logs = {
+    "1": stamp(itemLine("a", true)) + "\n" + stamp(itemLine("b", false)),
+  }
+  const items = [run("a"), run("b"), run("c")]
+  const noResult = (said: string[]) =>
     said.some((s) => s.startsWith("ui: c was planned but has no result"))
-  )
+  const failed = await verdict(items, "failure", UI_JOBS, [], logs)
+  assert.equal(failed.green, false)
+  assert.ok(failed.said.includes("ui: b failed."), failed.said.join("\n"))
+  assert.equal(noResult(failed.said), false)
+  const passed = await verdict(items, "success", UI_JOBS, [], {
+    "1": stamp(itemLine("a", true)) + "\n" + stamp(itemLine("b", true)),
+  })
+  assert.equal(passed.green, false)
+  assert.ok(noResult(passed.said), passed.said.join("\n"))
 })
 
 test("the gate is green when every item passed here or in the older run it waited for", async () => {

@@ -263,7 +263,8 @@ export async function gate(
     return false
   }
   const itemsOk =
-    needs.plan === undefined || (await itemsRan(env, needs.plan, say))
+    needs.plan === undefined ||
+    (await itemsRan(env, needs.plan, say, needs.bad.length === 0))
   if (await runFailed(env, needs.bad, say)) return false
   const { plan } = needs
   if (plan === undefined) {
