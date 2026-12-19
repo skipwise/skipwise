@@ -118,6 +118,11 @@ test("a failed job on a quick run says so, then cancels the rest of the run", as
         text: "Quick run (pull request with a Skipwise-Run line) and this job failed: cancelling the rest of this run.",
         warning: false,
       },
+      {
+        text: "a check failed; the run shows as cancelled because Skipwise stopped it early",
+        warning: false,
+        stopped: true,
+      },
     ])
     assert.equal(cancels(gh.seen).length, 1)
     assert.equal(cancels(gh.seen)[0]?.auth, "Bearer gh-token")
@@ -166,6 +171,11 @@ test("stopOnFinal: a full run is cancelled too, without reading the commit", asy
       {
         text: "stopOnFinal is on and this job failed: cancelling the rest of this run.",
         warning: false,
+      },
+      {
+        text: "a check failed; the run shows as cancelled because Skipwise stopped it early",
+        warning: false,
+        stopped: true,
       },
     ])
     assert.equal(cancels(gh.seen).length, 1)
@@ -235,6 +245,11 @@ test("the failed step leads the line", async () => {
       {
         text: "style failed at step Run npm run lint. stopOnFinal is on and this job failed: cancelling the rest of this run.",
         warning: false,
+      },
+      {
+        text: "style failed at step Run npm run lint; the run shows as cancelled because Skipwise stopped it early",
+        warning: false,
+        stopped: true,
       },
     ])
   } finally {
