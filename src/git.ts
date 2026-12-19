@@ -7,6 +7,8 @@ export function git(cwd: string, args: string[]): string {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    // Big repos list megabytes of file names (git ls-files).
+    maxBuffer: 256 * 1024 * 1024,
   })
 }
 

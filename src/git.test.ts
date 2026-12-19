@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
-import { rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { readChanges } from "./git.ts"
+import { git, readChanges } from "./git.ts"
 import { shallowRepo } from "./test-repo.ts"
 
 test("fetches the missing commits of a push and lists changed files", () => {
@@ -71,4 +72,16 @@ test("does not fetch when the commits are already there", () => {
     configFrom: first,
   }
   assert.deepEqual(readChanges(range, clone).files, ["a.txt", "b.txt"])
+})
+
+test("reads git output bigger than 1 MB", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skipwise-big-"))
+  try {
+    git(dir, ["init", "-q"])
+    writeFileSync(join(dir, "big.txt"), "x".repeat(2 * 1024 * 1024))
+    const blob = git(dir, ["hash-object", "-w", "big.txt"]).trim()
+    assert.equal(git(dir, ["cat-file", "-p", blob]).length, 2 * 1024 * 1024)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
