@@ -53,8 +53,39 @@ async function replaced(
   )
 }
 
-// Works out the stage the way the plan job does (same event, same head
-// commit message, no git) and cancels this workflow run only on a quick run.
+// Whether this run stops after a failed job, and whether a newer run
+// replaced it. With stopOnFinal every run stops; without it only a quick
+// run, worked out the way the plan job does (same event, same head commit
+// message, no git), read next to the newer-run check to save a round trip.
+async function decide(
+  env: Env,
+  event: unknown,
+  stopOnFinal: boolean,
+  signal: AbortSignal
+): Promise<
+  { stop: false; why: string } | { stop: true; why: string; newer: boolean }
+> {
+  if (stopOnFinal) {
+    const newer = await replaced(env, event, signal)
+    return { stop: true, why: "stopOnFinal is on", newer }
+  }
+  const stage = pickStage(
+    env.GITHUB_EVENT_NAME ?? "",
+    event,
+    env.GITHUB_SHA ?? ""
+  )
+  if (stage.stage === "final") return { stop: false, why: stage.why }
+  const [message, newer] = await Promise.all([
+    commitMessage(env, stage.range.hintCommit, signal),
+    replaced(env, event, signal),
+  ])
+  const decided = hintStage(stage, { message })
+  return decided.final
+    ? { stop: false, why: decided.why }
+    : { stop: true, why: `Quick run (${decided.why})`, newer }
+}
+
+// Cancels this workflow run when decide says it stops.
 // Never throws: anything unsure is a warning and the run keeps going. say
 // gets each outcome as it happens, so the log and summary explain a cancel
 // even when the runner stops this step right after it.
@@ -73,25 +104,16 @@ export async function stop(
       )
       return
     }
-    const stage = pickStage(
-      env.GITHUB_EVENT_NAME ?? "",
-      event,
-      env.GITHUB_SHA ?? ""
-    )
     const signal = AbortSignal.timeout(TIMEOUT_MS)
-    const changes =
-      stage.stage === "quick"
-        ? { message: await commitMessage(env, stage.range.hintCommit, signal) }
-        : undefined
-    const decided = hintStage(stage, changes)
-    if (decided.final) {
+    const decided = await decide(env, event, config.stopOnFinal, signal)
+    if (!decided.stop) {
       say({
         text: `Full run (${decided.why}): nothing cancelled, so every check finishes.`,
         warning: false,
       })
       return
     }
-    if (await replaced(env, event, signal)) {
+    if (decided.newer) {
       say({
         text: "A newer push replaced this run: nothing cancelled, since the newer run may wait for checks still running here.",
         warning: false,
@@ -99,7 +121,7 @@ export async function stop(
       return
     }
     say({
-      text: `Quick run (${decided.why}) and this job failed: cancelling the rest of this run.`,
+      text: `${decided.why} and this job failed: cancelling the rest of this run.`,
       warning: false,
     })
     await githubRequest(

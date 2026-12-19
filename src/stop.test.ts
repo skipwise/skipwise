@@ -52,10 +52,13 @@ async function fakeGitHub(message: string, cancelStatus = 202, newer = false) {
 
 // A workspace with .skipwise.json (unless config is false) and a pull
 // request event.
-function setup(base: string, { config = true, name = "pull_request" } = {}) {
+function setup(
+  base: string,
+  { config = true, name = "pull_request", stopOnFinal = false } = {}
+) {
   const cwd = mkdtempSync(join(tmpdir(), "skipwise-stop-"))
   if (config) {
-    const checks = { checks: { test: { paths: ["src/**"] } } }
+    const checks = { checks: { test: { paths: ["src/**"] } }, stopOnFinal }
     writeFileSync(join(cwd, ".skipwise.json"), JSON.stringify(checks))
   }
   const eventPath = join(cwd, "event.json")
@@ -139,6 +142,55 @@ test("no Skipwise-Run line is a full run: nothing is cancelled", async () => {
       },
     ])
     assert.equal(cancels(gh.seen).length, 0)
+  } finally {
+    gh.close()
+  }
+})
+
+test("stopOnFinal: a full run is cancelled too, without reading the commit", async () => {
+  const gh = await fakeGitHub("run every check")
+  try {
+    const { cwd, env } = setup(gh.base, { stopOnFinal: true })
+    assert.deepEqual(await said(env, cwd), [
+      {
+        text: "stopOnFinal is on and this job failed: cancelling the rest of this run.",
+        warning: false,
+      },
+    ])
+    assert.equal(cancels(gh.seen).length, 1)
+    assert.equal(
+      gh.seen.some((r) => r.url.includes("/commits/")),
+      false
+    )
+  } finally {
+    gh.close()
+  }
+})
+
+test("stopOnFinal: a run a newer push replaced is still never cancelled", async () => {
+  const gh = await fakeGitHub("run every check", 202, true)
+  try {
+    const { cwd, env } = setup(gh.base, { stopOnFinal: true })
+    const [outcome] = await said(env, cwd)
+    assert.match(outcome?.text ?? "", /^A newer push replaced this run/)
+    assert.equal(cancels(gh.seen).length, 0)
+  } finally {
+    gh.close()
+  }
+})
+
+test("stopOnFinal: a merge queue run is cancelled with no other call", async () => {
+  const gh = await fakeGitHub("run every check")
+  try {
+    const { cwd, env } = setup(gh.base, {
+      name: "merge_group",
+      stopOnFinal: true,
+    })
+    await said(env, cwd)
+    assert.deepEqual(
+      gh.seen.map((r) => r.url),
+      ["/repos/acme/app/actions/runs/42/cancel"]
+    )
   } finally {
     gh.close()
   }
