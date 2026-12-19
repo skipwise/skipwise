@@ -7,7 +7,7 @@ import { readChanges } from "./git.ts"
 import { type Env, errorText, readRun, type Run } from "./github.ts"
 import {
   allGroups,
-  cappedText,
+  itemNotes,
   changedItems,
   itemErrors,
   itemLists,
@@ -17,7 +17,7 @@ import {
 } from "./items.ts"
 import { jobOutputs, workflowPath } from "./job-graph.ts"
 import { type PlanOutput } from "./plan-output.ts"
-import { type Plan, plan, runAll } from "./planner.ts"
+import { NOT_CHANGED, type Plan, plan, runAll } from "./planner.ts"
 import { ignoredText, summary } from "./summary.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
@@ -77,10 +77,10 @@ type Changes = ReturnType<typeof readChanges>
 // picks the items to run, so one that can't be read runs every item.
 function stageChanges(stage: Stage, cwd: string): Changes | undefined {
   if (stage.range === undefined) return undefined
-  if (stage.stage === "quick") return readChanges(stage.range, cwd)
   try {
     return readChanges(stage.range, cwd)
-  } catch {
+  } catch (error) {
+    if (stage.stage === "quick") throw error
     return undefined
   }
 }
@@ -157,12 +157,6 @@ export function decideRun(
   }
   let listed = lists
   let scoped: Map<string, string[]> | undefined
-  const notes = (groups: Record<string, string[]>): string[] => [
-    ...(listed?.size && scoped === undefined
-      ? ["Every item runs: Skipwise could not tell which files changed."]
-      : []),
-    ...cappedText(groups, config.checks),
-  ]
   try {
     listed ??= listItems(run.cwd, config.checks)
     const event = env.GITHUB_EVENT_NAME ?? ""
@@ -171,7 +165,13 @@ export function decideRun(
     scoped = changes && changedItems(config.checks, listed, changes.files)
     const result = planRun(run, passed, listed, stage, changes, scoped)
     const groups = runGroups(result.plan, config.checks)
-    return { ...result, items: listed, groups, notes: notes(groups) }
+    const everyItem = listed.size > 0 && scoped === undefined
+    return {
+      ...result,
+      items: listed,
+      groups,
+      notes: itemNotes(groups, config.checks, everyItem),
+    }
   } catch (error) {
     const names = config.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
@@ -184,7 +184,7 @@ export function decideRun(
     for (const check of result.checks) {
       if (groups?.[check.name]?.length === 0) {
         check.run = false
-        check.reason = "no matching files changed"
+        check.reason = NOT_CHANGED
       }
     }
     return {
@@ -193,7 +193,9 @@ export function decideRun(
       plan: result,
       vars,
       groups,
-      notes: groups && notes(groups),
+      notes:
+        groups &&
+        itemNotes(groups, config.checks, !scoped && (listed?.size ?? 0) > 0),
     }
   }
 }

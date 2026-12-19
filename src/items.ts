@@ -6,6 +6,18 @@ import { itemKey, matches, type Plan } from "./planner.ts"
 // it holds no space or comma.
 const ITEM = /^[^\s,]+$/
 
+// Every folder that holds one of the files, at any depth.
+function foldersOf(files: string[]): Set<string> {
+  const folders = new Set<string>()
+  for (const file of files) {
+    const parts = file.split("/").slice(0, -1)
+    for (let i = 1; i <= parts.length; i++) {
+      folders.add(parts.slice(0, i).join("/"))
+    }
+  }
+  return folders
+}
+
 /**
  * Per item check, its items: the folders in the checkout that match one of
  * its `items` patterns and hold a file git tracks, sorted.
@@ -14,14 +26,8 @@ export function listItems(cwd: string, checks: Check[]): Map<string, string[]> {
   const lists = new Map<string, string[]>()
   const itemChecks = checks.filter((c) => c.items.length > 0)
   if (itemChecks.length === 0) return lists
-  const folders = new Set<string>()
-  for (const file of git(cwd, ["ls-files", "-z"]).split("\0")) {
-    const parts = file.split("/").slice(0, -1)
-    for (let i = 1; i <= parts.length; i++) {
-      folders.add(parts.slice(0, i).join("/"))
-    }
-  }
-  const sorted = [...folders].sort()
+  const files = git(cwd, ["ls-files", "-z"]).split("\0")
+  const sorted = [...foldersOf(files)].sort()
   for (const check of itemChecks) {
     const found = sorted.filter((f) => check.items.some((p) => matches(f, p)))
     lists.set(check.name, found)
@@ -84,19 +90,16 @@ export function changedItems(
   lists: Map<string, string[]>,
   files: string[]
 ): Map<string, string[]> {
-  const folders = new Set(
-    files.flatMap((f) => [...f.matchAll(/\//g)].map((m) => f.slice(0, m.index)))
-  )
+  const folders = foldersOf(files)
   const out = new Map(lists)
   for (const { name, paths } of checks) {
     const items = lists.get(name)
-    const shared = files.some((f) => paths.some((p) => matches(f, p)))
-    if (items !== undefined && !shared) {
-      out.set(
-        name,
-        items.filter((i) => folders.has(i))
-      )
-    }
+    if (items === undefined) continue
+    if (files.some((f) => paths.some((p) => matches(f, p)))) continue
+    out.set(
+      name,
+      items.filter((i) => folders.has(i))
+    )
   }
   return out
 }
@@ -117,7 +120,10 @@ export function cappedText(
   checks: Check[]
 ): string[] {
   return checks.flatMap(({ name, perJob }) => {
-    const count = (groupsByCheck[name] ?? []).join(" ").split(" ").length
+    const count = (groupsByCheck[name] ?? []).reduce(
+      (n, group) => n + group.split(" ").length,
+      0
+    )
     const size = groupSize(count, perJob)
     if (size === perJob) return []
     const jobs = Math.ceil(count / perJob)
@@ -125,6 +131,17 @@ export function cappedText(
       `${name}: ${count} items run as ${Math.ceil(count / size)} jobs of up to ${size} (perJob ${perJob} would be ${jobs} jobs, over GitHub's ${MAX_JOBS}).`,
     ]
   })
+}
+
+// For the summary: why every item runs, and each check whose groups grew
+// past perJob.
+export function itemNotes(
+  groups: Record<string, string[]>,
+  checks: Check[],
+  everyItem: boolean
+): string[] {
+  const unsure = "Every item runs: Skipwise could not tell which files changed."
+  return [...(everyItem ? [unsure] : []), ...cappedText(groups, checks)]
 }
 
 /** Per item check that runs, its items to run here, perJob to a group. */

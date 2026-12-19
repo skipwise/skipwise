@@ -66,15 +66,16 @@ function push(event: Record<string, unknown>): Stage {
   if (before === undefined || after === undefined || event.deleted === true) {
     return final("push commits could not be read")
   }
+  const main = `refs/heads/${String(repo.default_branch)}`
   const range = {
     fetch: [before, after],
     depth: 1,
     base: before,
     head: after,
     hintCommit: after,
-    configFrom: `refs/heads/${String(repo.default_branch)}`,
+    configFrom: main,
   }
-  if (ref === `refs/heads/${String(repo.default_branch)}`) {
+  if (ref === main) {
     return { stage: "final", why: "push to the default branch", range }
   }
   return { stage: "quick", why: "push to a branch", range }

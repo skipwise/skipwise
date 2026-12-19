@@ -128,12 +128,14 @@ function reuse(
   }
 }
 
+export const NOT_CHANGED = "no matching files changed"
+
 function decide(check: Check, files: string[], hint?: string[]): Decision {
   const { name } = check
   if (check.always) return { name, run: true, reason: "marked always" }
   const matched = files.find((f) => check.paths.some((p) => matches(f, p)))
   if (matched === undefined) {
-    return { name, run: false, reason: "no matching files changed" }
+    return { name, run: false, reason: NOT_CHANGED }
   }
   if (hint !== undefined && !hint.includes(name)) {
     return { name, run: false, reason: "not in the agent hint" }
@@ -255,7 +257,7 @@ function fold(
     }
     const items = (lists.get(name) ?? []).map((item) => ({
       run: false,
-      reason: "no matching files changed",
+      reason: NOT_CHANGED,
       ...byName.get(itemKey(name, item)),
       name: item,
     }))
