@@ -92,13 +92,11 @@ async function verdict(
   }
 }
 
-test("a full run that adopted nothing is green after reading only its own jobs", async () => {
+test("a full first attempt that adopted nothing and failed nothing is green without reading GitHub", async () => {
   const { green, said, seen } = await verdict([], plan("final"))
   assert.equal(green, true)
   assert.deepEqual(said, [["Every check ran and passed.", false]])
-  assert.deepEqual(seen, [
-    "GET /repos/acme/app/actions/runs/10/jobs?filter=latest&per_page=100",
-  ])
+  assert.deepEqual(seen, [])
 })
 
 // The demo run's style job: cancelled by the stop step after its step failed.

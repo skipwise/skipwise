@@ -51,12 +51,16 @@ export function readPlan(text: string): PlanOutput | undefined {
   ) {
     return undefined
   }
-  const checks = plan.checks.map(readCheck)
-  if (checks.some((c) => c === undefined)) return undefined
+  const checks: PlanCheck[] = []
+  for (const raw of plan.checks) {
+    const check = readCheck(raw)
+    if (check === undefined) return undefined
+    checks.push(check)
+  }
   return {
     stage: plan.stage,
     hint: plan.hint,
     full: plan.stage === "quick" && plan.full === true,
-    checks: checks.filter((c) => c !== undefined),
+    checks,
   }
 }

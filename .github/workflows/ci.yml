@@ -33,7 +33,7 @@ jobs:
           exit 1
 
   # Skipwise from this repo (uses: ./), set up the way the README describes:
-  # one output per check in .skipwise.json, "true" (run) or "false" (skip),
+  # one output per check in .skipwise.json, "true" (run) or empty (skip),
   # and "plan", the decisions for the gate.
   plan:
     if: github.event_name != 'schedule' && github.triggering_actor != 'dependabot[bot]'
@@ -56,7 +56,7 @@ jobs:
   # version in package-lock.json is checked before it is installed.
   deps:
     needs: plan
-    if: needs.plan.outputs.deps != 'false'
+    if: needs.plan.outputs.deps
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -81,7 +81,7 @@ jobs:
   # failed, it skips and the gate turns red.
   typecheck:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.typecheck != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.typecheck }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -94,7 +94,7 @@ jobs:
 
   lint:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.lint != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.lint }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -107,7 +107,7 @@ jobs:
 
   knip:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.knip != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.knip }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -120,7 +120,7 @@ jobs:
 
   format:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.format != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.format }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -135,7 +135,7 @@ jobs:
   # builds with.
   test:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.test != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.test }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:

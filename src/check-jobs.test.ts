@@ -65,6 +65,8 @@ test("own job, matrix jobs merged, or none", () => {
     runnerMs: 7000,
   })
   assert.equal(checkJob("docs", JOBS), undefined)
+  // A check whose own name ends in parentheses still finds its job.
+  assert.equal(checkJob("page-check (c)", JOBS)?.conclusion, "failure")
 })
 
 test("a check run as a step reports the step, in its job", () => {

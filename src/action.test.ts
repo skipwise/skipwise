@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { decideRun, outputs, summary } from "./action.ts"
+import { decideRun, outputs, summary, unreachable } from "./action.ts"
 import { readRun } from "./github.ts"
 import { shallowRepo } from "./test-repo.ts"
 
@@ -128,7 +128,7 @@ test("skipOnFinal: a final run skips by paths and stays final", () => {
       ["build", false, "no matching files changed"],
     ]
   )
-  assert.match(outputs(result), /\nbuild=false\nplan=\{"stage":"final",/)
+  assert.match(outputs(result), /\nbuild=\nplan=\{"stage":"final",/)
   for (const branch of ["main", "fix"]) {
     const event = { event: push(branch), message: "second", name: "push" }
     const pushed = setup(config, undefined, event)
@@ -136,15 +136,11 @@ test("skipOnFinal: a final run skips by paths and stays final", () => {
   }
 })
 
-test("outputs end with the plan as one line of JSON", () => {
+test("outputs: true runs, empty skips, then the plan as one line of JSON", () => {
   const repo = setup()
   const quick = decideRun(readRun(repo.env, repo.clone))
   const lines = outputs(quick).split("\n")
-  assert.deepEqual(lines.slice(0, 3), [
-    "style=false",
-    "docs=true",
-    "build=false",
-  ])
+  assert.deepEqual(lines.slice(0, 3), ["style=", "docs=true", "build="])
   assert.deepEqual(JSON.parse(lines[3]?.slice("plan=".length) ?? ""), {
     stage: "quick",
     hint: ["docs"],
@@ -278,4 +274,65 @@ test("summary lists each check, its decision and reason", () => {
       "",
     ].join("\n")
   )
+})
+
+test("a check with no output line in the plan job fails the plan, with the line to add", () => {
+  const { clone, env } = setup()
+  mkdirSync(join(clone, ".github/workflows"), { recursive: true })
+  const ci = (outputs: string) => `jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+${outputs}    steps:
+      - id: check
+        uses: skipwise/skipwise@v1
+  style:
+    needs: plan
+`
+  const full = {
+    ...env,
+    GITHUB_WORKFLOW_REF: WORKFLOW_REF,
+    GITHUB_JOB: "plan",
+    GITHUB_ACTION: "check",
+  }
+  const check = (text: string, extra = {}) => {
+    writeFileSync(join(clone, ".github/workflows/ci.yml"), text)
+    const run = readRun({ ...full, ...extra }, clone)
+    return unreachable(run, decideRun(run))
+  }
+  const line = (n: string) => `      ${n}: \${{ steps.check.outputs.${n} }}\n`
+  const all = ["plan", "style", "docs", "build"].map(line).join("")
+  assert.deepEqual(check(ci(all)), { errors: [] })
+  assert.deepEqual(check(ci(line("plan") + line("style"))).errors, [
+    'The plan job has no output "docs": add `docs: ${{ steps.check.outputs.docs }}` under its outputs.',
+    'The plan job has no output "build": add `build: ${{ steps.check.outputs.build }}` under its outputs.',
+  ])
+  // A step without an id: the message suggests one.
+  assert.match(
+    check(ci(line("plan")), { GITHUB_ACTION: "__skipwise_skipwise" })
+      .errors[0] ?? "",
+    /steps\.skipwise\.outputs\.style/
+  )
+  // Can't tell (no such job, unreadable file): a warning, nothing fails.
+  for (const [text, extra] of [
+    [ci(""), { GITHUB_JOB: "other" }],
+    ["jobs:\n  plan:\n    outputs: { plan: x }\n", {}],
+  ] as const) {
+    const { errors, warning } = check(text, extra)
+    assert.deepEqual(errors, [])
+    assert.match(warning ?? "", /could not read the plan job's outputs/)
+  }
+})
+
+test("no config, or a check that can't be an output, fails the plan job", () => {
+  const missing = setup(null)
+  const run = readRun(missing.env, missing.clone)
+  assert.match(
+    unreachable(run, decideRun(run)).errors[0] ?? "",
+    /^No check to plan \(\.skipwise\.json could not be read/
+  )
+  const config = { checks: { plan: { always: true }, "a b": { always: true } } }
+  const named = setup(config)
+  const bad = readRun(named.env, named.clone)
+  assert.equal(unreachable(bad, decideRun(bad)).errors.length, 2)
 })

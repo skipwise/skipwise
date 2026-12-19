@@ -5,7 +5,8 @@ import { type Env, githubRequest } from "./github.ts"
 
 type GraphJob = { name: string; needs: string[] }
 
-type RawJob = { id: string; name?: string; needs: string[] }
+// outputs: the keys of its `outputs:` block, when it has one.
+type RawJob = { id: string; name?: string; needs: string[]; outputs?: string[] }
 
 // The dashboard's limits; past them the field is left out.
 export const MAX_JOBS = 200
@@ -56,6 +57,7 @@ function readJobs(text: string): RawJob[] {
   const jobIndent = indentOf(lines[0] ?? "")
   let propIndent = 0
   let inNeeds = false
+  let outputIndent: number | undefined
   const jobs: RawJob[] = []
   for (const line of lines) {
     const indent = indentOf(line)
@@ -67,6 +69,7 @@ function readJobs(text: string): RawJob[] {
       jobs.push({ id: scalar(id), needs: [] })
       propIndent = 0
       inNeeds = false
+      outputIndent = undefined
       continue
     }
     const job = jobs.at(-1)
@@ -76,10 +79,24 @@ function readJobs(text: string): RawJob[] {
       job.needs.push(scalar(text.slice(2)))
       continue
     }
+    if (outputIndent !== undefined && indent > propIndent) {
+      outputIndent ||= indent
+      const output = /^([\w-]+):/.exec(text)?.[1]
+      if (indent === outputIndent && output !== undefined) {
+        job.outputs?.push(output)
+      }
+      continue
+    }
     if (indent !== propIndent) continue
     inNeeds = false
+    outputIndent = undefined
     const [, key, value = ""] = /^([\w-]+):(.*)$/.exec(text) ?? []
     if (key === "name") job.name = scalar(value)
+    if (key === "outputs") {
+      if (!/^\s*(#.*)?$/.test(value)) throw new Error("outputs on one line")
+      job.outputs = []
+      outputIndent = 0
+    }
     if (key !== "needs") continue
     if (value.trim().startsWith("[")) job.needs = flowList(value)
     else if (/^\s*(#.*)?$/.test(value)) inNeeds = true
@@ -99,6 +116,13 @@ export function jobName(text: string, id: string): string | undefined {
   const job = readJobs(text).find((j) => j.id === id)
   if (job === undefined || job.name?.includes("${{")) return undefined
   return job.name ?? job.id
+}
+
+// The keys of job `id`'s `outputs:` block, [] without one, or undefined
+// when there is no such job.
+export function jobOutputs(text: string, id: string): string[] | undefined {
+  const job = readJobs(text).find((j) => j.id === id)
+  return job && (job.outputs ?? [])
 }
 
 // Each job as GitHub names it, and the jobs it waits for.

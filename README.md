@@ -15,10 +15,11 @@ Status: early (v1).
 1. **Add `.skipwise.json`** to your repo root, listing your checks and the
    files each one cares about ([example](examples/.skipwise.json)).
 2. **Add a `plan` job** to your workflow that runs `skipwise/skipwise@v1`
-   after `actions/checkout`. It sets one output per check, `true` or `false`,
-   and `plan`, the decisions for the gate. Each check job runs with
-   `if: ${{ !cancelled() && !failure() && needs.plan.outputs.<check> != 'false' }}`
-   (or holds [several checks as steps](#several-checks-in-one-job)).
+   after `actions/checkout`. It sets one output per check, `true` to run or
+   empty to skip, and `plan`, the decisions for the gate; list each under
+   the job's `outputs:`. Each check job has `needs: plan` and
+   `if: needs.plan.outputs.<check>` (or holds
+   [several checks as steps](#several-checks-in-one-job)).
 3. **Add a `gate` job** with `needs:` on every job, `if: always()` and one
    step, `skipwise/skipwise/gate@v1` with `needs: ${{ toJSON(needs) }}`. It
    turns red if any job it needs failed or was cancelled (naming the failed
@@ -30,6 +31,35 @@ Status: early (v1).
 to copy. No server, no token, no GitHub App (the optional
 [reuse of earlier passes](#reuse-earlier-passes-optional) reads GitHub with
 the job's own token).
+
+- **A missing output line fails the plan job**, with the line to add
+  (`build: ${{ steps.skipwise.outputs.build }}`): without it, `build` would
+  be skipped for good. When the workflow file can't be read (such as a plan
+  job in a called workflow), this is a warning instead.
+- **When the plan job fails** (a missing output line, no `.skipwise.json`,
+  or an error), every check job skips and the gate, which needs `plan`,
+  turns red. A config Skipwise can read but finds invalid runs every check
+  it names.
+- **A check job that also needs another check job** keeps running when
+  that one skips only with a status function:
+  `if: ${{ !cancelled() && !failure() && needs.plan.outputs.test }}`.
+
+### Permissions
+
+The job's `GITHUB_TOKEN` is all Skipwise uses. With GitHub's restricted
+default (`contents: read`), add only what the features you use need;
+setting `permissions:` on a job replaces the defaults, so list
+`contents: read` too.
+
+| Job              | Needs                                                                                                                                                                                                                                                 |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan`           | `contents: read`; with `reusePassed`: `actions: write` (cancel older runs), `pull-requests: read`; for the dashboard's live view: `id-token: write`                                                                                                   |
+| `gate`           | `actions: read` (name the failed step, wait for [kept work](#keep-work-when-the-agent-pushes-again)); `actions: write` with [`+full`](#full-run-on-request-optional); `id-token: write` and `contents: read` for the [dashboard](#dashboard-optional) |
+| a check job      | nothing; `actions: write` and `contents: read` with the [stop step](#stop-early-optional)                                                                                                                                                             |
+| `skipwise-after` | `actions: write`, `contents: read`, `pull-requests: read` (in the example)                                                                                                                                                                            |
+
+Without `actions: read` the gate still decides from `needs`; it only can't
+name the failed step.
 
 ## Tell your agents
 
@@ -83,8 +113,10 @@ each one cares about:
 - `needs` (optional): checks this one depends on. When a check runs, every
   check it needs runs too, and theirs in turn. Order the jobs yourself with
   `needs:` in the workflow; Skipwise only decides run or skip.
-- Every check needs `paths`, `always: true`, or both. Any other key, or a
-  config Skipwise cannot read, makes every check run.
+- Every check needs `paths`, `always: true`, or both. Any other key makes
+  every check run. A config Skipwise cannot read fails the plan job.
+- Check names are letters, digits, `_` and `-` (they are output names), and
+  `plan` is taken; any other name fails the plan job.
 
 ### Rule files
 
@@ -227,21 +259,23 @@ any of its checks is on:
 ```yaml
 style:
   needs: plan
-  if: ${{ !cancelled() && !failure() && (needs.plan.outputs.format != 'false' || needs.plan.outputs.tests != 'false') }}
+  if: needs.plan.outputs.format || needs.plan.outputs.tests
   steps:
     # ...checkout and install
     - name: format
-      if: ${{ !cancelled() && needs.plan.outputs.format != 'false' }}
+      if: needs.plan.outputs.format
       run: npm run format:check
     - name: tests
-      if: ${{ !cancelled() && needs.plan.outputs.tests != 'false' }}
+      if: ${{ !cancelled() && needs.plan.outputs.tests }}
       run: npm test
 ```
 
 - **Each check counts on its own.** Reuse, keep work, the gate's waits and
   the dashboard read the step named like the check, so a passed `format`
   is skipped next time while a failed `tests` reruns. A skipped or
-  cancelled step has no result, so its check runs again.
+  cancelled step has no result, so its check runs again. `!cancelled() &&`
+  runs a step after an earlier one failed, so its check still gets a
+  result.
 - **The rule:** a check with no job named like it (or `<check> (...)` for a
   matrix) is the step named exactly like it; steps with that name in two
   different jobs leave the dashboard without its time.
@@ -270,14 +304,15 @@ step and no token (except to reuse earlier passes).
    check is ignored, with a warning in the job summary and the log; when no
    known name is left, the line acts like an empty `Skipwise-Run:` line
    (skip by paths only).
-4. **Answer.** One output per check (`true` or `false`), `plan` (the
+4. **Answer.** One output per check (`true` to run, empty to skip), `plan` (the
    decisions as one line of JSON, for the gate), and a table in the job
    summary with every check, run or skip, and the reason. The gate stays
    red after a quick run, so it turns green only after a final run that
    passed.
 
-A first push of a new branch, a force push it cannot compare, a missing
-config or any error: every check runs.
+A first push of a new branch, a force push it cannot compare, an invalid
+config or an error while planning: every check runs. No config, or a crash
+of the step: the plan job fails, so every check skips and the gate is red.
 
 Two things to keep in your workflow:
 
@@ -289,8 +324,7 @@ Two things to keep in your workflow:
   for a final run, or use [`+full`](#full-run-on-request-optional), whose
   re-run is the final run.
 
-The `plan` output holds the stage and the decisions. A check called `plan`
-gets no output of its own, so its job always runs. It holds the reasons as
+The `plan` output holds the stage and the decisions. It holds the reasons as
 the summary shows them, so changed file names (such as `src/a.ts changed`)
 and the `Skipwise-Run:` names as written. It stays inside your workflow;
 the gate reads it from `needs`, and the dashboard report sends only fixed
@@ -345,7 +379,7 @@ permissions:
 ```yaml
 test:
   needs: plan
-  if: ${{ !cancelled() && !failure() && needs.plan.outputs.test != 'false' }}
+  if: needs.plan.outputs.test
   permissions: { actions: write, contents: read }
   steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -455,9 +489,8 @@ gate:
   head commit SHA, the stage, the hint's names that are checks, and per
   check its decision, a fixed reason (such as "files changed") and its
   job's result and start and end times, and the job graph: job names and
-  which job waits for which. A check whose name is not letters, digits, `_`
-  and `-`, or is over 100 characters, is left out (it gets no output, so its
-  job always runs).
+  which job waits for which. A check whose name is over 100 characters is
+  left out.
 - **What never is:** file names, code, commit messages or tokens. The job
   times come from the GitHub API with the run's own token, which stays in
   your CI; the dashboard checks a short-lived GitHub OIDC token instead,
@@ -523,8 +556,9 @@ runs, it says why.
 
 ### Safety rules
 
-1. **Unsure means run.** Bad or missing config, bad input, or any
-   error: every check runs. An unknown check name in the hint is ignored
+1. **Unsure means run.** Bad config, bad input, or any error while
+   planning: every check runs. When Skipwise can't name the checks at all,
+   the plan job fails and the gate stays red. An unknown check name in the hint is ignored
    with a warning; the final run still runs every check.
 2. **The final stage runs everything**, so nothing skipped reaches `main`,
    unless the repo opts in with `skipOnFinal` (then a pull request's final

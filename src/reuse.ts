@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { isRecord } from "./config.ts"
+import { isRecord, records } from "./config.ts"
+import { apiJobs, checkRuns } from "./check-jobs.ts"
 import { SHA } from "./event.ts"
 import { changedFiles, git } from "./git.ts"
 import { type Env, errorText, githubRequest, type Run } from "./github.ts"
@@ -101,30 +102,15 @@ function readTested(log: string): Tested | undefined {
   return { pr: raw.pr, merge: raw.merge, ran: raw.ran }
 }
 
-function records(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value) ? value.filter(isRecord) : []
-}
-
-// "success" only when every job named like the check, or like "<check> (...)"
-// as GitHub names matrix jobs, passed, or, with no such job, every step named
-// like the check (a check run as a step of a shared job); "running" when none
-// failed and one has no result yet; "none" when there is none or one was
+// "success" only when everything that ran the check passed (its job, its
+// matrix jobs, or the steps named like it: checkRuns); "running" when none
+// failed and one has no result yet; "none" when nothing ran it or one was
 // cancelled or skipped, so an older run may decide.
 export function result(
   jobs: Record<string, unknown>[],
   name: string
 ): "success" | "failed" | "running" | "none" {
-  const jobsNamed = jobs.filter(
-    (j) =>
-      j.name === name ||
-      (typeof j.name === "string" &&
-        j.name.startsWith(`${name} (`) &&
-        j.name.endsWith(")"))
-  )
-  const own =
-    jobsNamed.length > 0
-      ? jobsNamed
-      : jobs.flatMap((j) => records(j.steps).filter((s) => s.name === name))
+  const own = checkRuns(name, apiJobs({ jobs })).runs
   const dropped = own.some(
     (j) => j.conclusion === "cancelled" || j.conclusion === "skipped"
   )

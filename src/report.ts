@@ -59,8 +59,8 @@ function safeReason(reason: string, names: Set<string>): string {
   return "other"
 }
 
-// A name GitHub can take as an output, up to the dashboard's length. A check
-// with any other name gets no output, so its job always runs.
+// A name GitHub can take as an output (any other fails the plan job), up to
+// the dashboard's length.
 const sendable = (name: string) =>
   OUTPUT_NAME.test(name) && name.length <= MAX_NAME
 

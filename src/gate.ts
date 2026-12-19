@@ -160,12 +160,17 @@ async function readJobs(
 // now is named, so a flaky check is not hidden. The verdict comes from needs
 // alone, so a read error only leaves the names out.
 async function runFailed(env: Env, bad: string[], say: Say): Promise<boolean> {
-  const read = await readJobs(env).catch(() => undefined)
-  const done = read?.jobs.filter((j) => j.status === "completed") ?? []
+  if (bad.length === 0 && Number(env.GITHUB_RUN_ATTEMPT ?? 1) <= 1) {
+    return false
+  }
+  const { jobs, before } = await readJobs(env).catch(() => ({
+    jobs: [],
+    before: new Map<string, string>(),
+  }))
   let named = false
-  for (const job of done) {
+  for (const job of jobs.filter((j) => j.status === "completed")) {
     const name = String(job.name)
-    const earlier = read?.before.get(name)
+    const earlier = before.get(name)
     const step = failedStep(job)
     const failed =
       job.conclusion === "failure" || job.conclusion === "cancelled"
