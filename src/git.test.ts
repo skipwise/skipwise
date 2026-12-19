@@ -14,6 +14,7 @@ test("fetches the missing commits of a push and lists changed files", () => {
     base: first,
     head: second,
     hintCommit: second,
+    configFrom: first,
   }
   const { files, message } = readChanges(range, clone)
   assert.deepEqual(files, ["a.txt", "b.txt"])
@@ -28,6 +29,7 @@ test("fetches the parent of a merge-style head", () => {
     base: `${second}^1`,
     head: second,
     hintCommit: second,
+    configFrom: `${second}^1`,
   }
   assert.deepEqual(readChanges(range, clone).files, ["a.txt", "b.txt"])
 })
@@ -41,6 +43,7 @@ test("throws when a commit cannot be fetched", () => {
     base: missing,
     head: second,
     hintCommit: second,
+    configFrom: missing,
   }
   assert.throws(() => readChanges(range, clone))
 })
@@ -48,7 +51,14 @@ test("throws when a commit cannot be fetched", () => {
 test("does not fetch when the commits are already there", () => {
   const { clone, first, second } = shallowRepo()
   readChanges(
-    { fetch: [first], depth: 1, base: first, head: second, hintCommit: second },
+    {
+      fetch: [first],
+      depth: 1,
+      base: first,
+      head: second,
+      hintCommit: second,
+      configFrom: first,
+    },
     clone
   )
   rmSync(join(clone, "..", "origin"), { recursive: true })
@@ -58,6 +68,7 @@ test("does not fetch when the commits are already there", () => {
     base: first,
     head: second,
     hintCommit: second,
+    configFrom: first,
   }
   assert.deepEqual(readChanges(range, clone).files, ["a.txt", "b.txt"])
 })

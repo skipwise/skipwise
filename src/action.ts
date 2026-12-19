@@ -11,6 +11,7 @@ import { type Plan, plan, runAll } from "./planner.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { cancelRuns } from "./supersede.ts"
+import { baseVars, type PickedVars, pickVars } from "./vars.ts"
 
 const LOCAL_WORKFLOW =
   /^[\t -]*uses:\s*["']?\.\/(\.github\/workflows\/[^\s"'#@]+)/gm
@@ -19,13 +20,15 @@ const LOCAL_WORKFLOW =
 // skips by paths with skipOnFinal, so the gate may turn green. A quick run is
 // never final, even when every check ran. hint is
 // the agent's Skipwise-Run list on a quick run; full: the line also had
-// "+full", so the gate starts the full run when this quick run passes.
+// "+full", so the gate starts the full run when this quick run passes. vars:
+// each declared var's value, and the line's key=value words not used.
 export type ActionResult = {
   why: string
   final: boolean
   plan: Plan
   hint?: string[]
   full?: boolean
+  vars?: PickedVars
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -64,6 +67,12 @@ function planRun(
     stage.stage === "quick" ? readChanges(stage.range, cwd) : undefined
   const decided = hintStage(stage, changes, Number(env.GITHUB_RUN_ATTEMPT))
   const workflows = workflowFiles(env, cwd)
+  const words = decided.vars ?? []
+  const base =
+    words.length > 0 && stage.stage === "quick"
+      ? baseVars(cwd, stage.range)
+      : undefined
+  const vars = config.ok ? pickVars(config.vars, words, base) : undefined
   if (decided.final) {
     const { why } = decided
     // A push diff covers only that push, not the whole branch, so only a
@@ -79,6 +88,7 @@ function planRun(
         passed,
         workflowFiles: workflows,
       }),
+      vars,
     }
   }
   const { why, hint, full, changes: read } = decided
@@ -94,6 +104,7 @@ function planRun(
     }),
     hint,
     full,
+    vars,
   }
 }
 
@@ -111,7 +122,8 @@ export function decideRun(run: Run, passed?: unknown): ActionResult {
   } catch (error) {
     const names = config.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
-    return { why: reason, final: true, plan: runAll(names, reason) }
+    const vars = pickVars(config.vars, [], undefined)
+    return { why: reason, final: true, plan: runAll(names, reason), vars }
   }
 }
 
@@ -119,17 +131,36 @@ function cell(text: string): string {
   return text.replaceAll("|", "\\|").replaceAll(/[\r\n]/g, " ")
 }
 
-// Shown in the summary and as a log warning.
-function ignoredText({ plan: result }: ActionResult): string | undefined {
-  if (result.ignored === undefined) return undefined
-  return `Skipwise-Run names that are not checks, ignored: ${result.ignored.join(", ")}`
+// Shown in the summary and as log warnings.
+function ignoredText({ plan: result, vars }: ActionResult): string[] {
+  const lines: string[] = []
+  if (result.ignored !== undefined) {
+    lines.push(
+      `Skipwise-Run names that are not checks, ignored: ${result.ignored.join(", ")}`
+    )
+  }
+  if (vars !== undefined && vars.ignored.length > 0) {
+    lines.push(`Skipwise-Run vars ignored: ${vars.ignored.join(", ")}`)
+  }
+  return lines
+}
+
+function varsText({ vars }: ActionResult): string | undefined {
+  if (vars === undefined || vars.values.length === 0) return undefined
+  const values = vars.values.map(
+    (v) => `${v.name}=${v.value}${v.from === "hint" ? " (from the hint)" : ""}`
+  )
+  return `Vars: ${values.join(", ")}`
 }
 
 export function summary(result: ActionResult): string {
   const { why, plan: decisions } = result
   const lines = [`### Skipwise: ${cell(why)}`, ""]
-  const ignored = ignoredText(result)
-  if (ignored !== undefined) lines.push(`**Warning:** ${cell(ignored)}`, "")
+  for (const ignored of ignoredText(result)) {
+    lines.push(`**Warning:** ${cell(ignored)}`, "")
+  }
+  const vars = varsText(result)
+  if (vars !== undefined) lines.push(cell(vars), "")
   if (decisions.runAll && decisions.reason !== why) {
     lines.push(`Every check runs: ${cell(decisions.reason ?? "")}`, "")
   }
@@ -172,11 +203,14 @@ export function adoptedRuns({ plan: result }: ActionResult): number[] {
 
 // "true" runs a check's job and empty skips it, so a job reads
 // `if: needs.plan.outputs.<check>`. A name GitHub cannot take as an output
-// gets no line; unreachable fails the plan job for it.
+// gets no line; unreachable fails the plan job for it. Each var's value
+// follows, such as `runs-on: ${{ needs.plan.outputs.runner }}`.
 export function outputs(result: ActionResult): string {
   const lines = result.plan.checks
     .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "plan")
     .map((c) => `${c.name}=${c.run ? "true" : ""}\n`)
+  for (const v of result.vars?.values ?? [])
+    lines.push(`${v.name}=${v.value}\n`)
   return `${lines.join("")}plan=${JSON.stringify(planOutput(result))}\n`
 }
 
@@ -227,8 +261,9 @@ export function unreachable(
   }
   const id = run.env.GITHUB_ACTION ?? ""
   const step = id === "" || id.startsWith("__") ? "skipwise" : id
+  const vars = result.vars?.values.map((v) => v.name) ?? []
   return {
-    errors: ["plan", ...names]
+    errors: ["plan", ...names, ...vars]
       .filter((n) => !have.includes(n))
       .map(
         (n) =>
@@ -246,8 +281,9 @@ async function main(): Promise<void> {
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
-  const ignored = ignoredText(result)
-  if (ignored !== undefined) console.log(`::warning::${ignored}`)
+  for (const ignored of ignoredText(result)) {
+    console.log(`::warning::${ignored}`)
+  }
   const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
   const tested = testedLine(run, ran)
   if (tested !== undefined) console.log(tested)

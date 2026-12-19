@@ -532,7 +532,10 @@ test("simulation: a re-push keeps the slow matrix check running and the gate ado
         return [planJob, ...legs("success")]
       },
     })
-    const needs = { plan: { result: "success", outputs: { plan } } }
+    const needs = {
+      plan: { result: "success", outputs: { plan } },
+      docs: { result: "success" },
+    }
     const green = await gate(
       e,
       readNeeds(JSON.stringify(needs)),

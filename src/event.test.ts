@@ -20,7 +20,14 @@ test("a pull request, draft or not, is quick and diffs the merge commit", () => 
     assert.deepEqual(pickStage("pull_request", pr(draft), M), {
       stage: "quick",
       why: "pull request",
-      range: { fetch: [M], depth: 2, base: `${M}^1`, head: M, hintCommit: B },
+      range: {
+        fetch: [M],
+        depth: 2,
+        base: `${M}^1`,
+        head: M,
+        hintCommit: B,
+        configFrom: `${M}^1`,
+      },
     })
   }
 })
@@ -29,7 +36,14 @@ test("push to a side branch is quick and diffs before..after", () => {
   assert.deepEqual(pickStage("push", push("refs/heads/fix"), ""), {
     stage: "quick",
     why: "push to a branch",
-    range: { fetch: [A, B], depth: 1, base: A, head: B, hintCommit: B },
+    range: {
+      fetch: [A, B],
+      depth: 1,
+      base: A,
+      head: B,
+      hintCommit: B,
+      configFrom: "refs/heads/main",
+    },
   })
 })
 
@@ -99,4 +113,25 @@ test("+full is kept apart from the hint and makes a re-run final", () => {
     hintStage(stage, { message: "x\n\nSkipwise-Run: +full" }, Number.NaN).final,
     false
   )
+})
+
+test("key=value words are vars, kept apart from the hint, and kept on the +full re-run", () => {
+  const stage = pickStage("pull_request", pr(false), M)
+  const message = "x\n\nSkipwise-Run: test runner=big +full shards=4"
+  const quick = hintStage(stage, { message })
+  assert.equal(quick.final, false)
+  if (!quick.final) {
+    assert.deepEqual(quick.hint, ["test"])
+    assert.deepEqual(quick.vars, ["runner=big", "shards=4"])
+  }
+  assert.deepEqual(hintStage(stage, { message }, 2), {
+    final: true,
+    why: "full run asked with +full (attempt 2)",
+    vars: ["runner=big", "shards=4"],
+  })
+  const plain = hintStage(stage, { message: "x" })
+  assert.deepEqual(plain, {
+    final: true,
+    why: "no Skipwise-Run line in the head commit",
+  })
 })

@@ -16,8 +16,13 @@ const MAX_MISSES = 3
 type Adopted = { name: string; run: number }
 
 // What the gate job's `needs` say: the jobs that failed or were cancelled,
-// and the plan from the one whose `plan` output is a Skipwise plan.
-export type Needs = { bad: string[]; plan: PlanOutput | undefined }
+// each job's result by id, and the plan from the one whose `plan` output is
+// a Skipwise plan.
+export type Needs = {
+  bad: string[]
+  results: Map<string, unknown>
+  plan: PlanOutput | undefined
+}
 
 // One line for the log and the job summary; error lines turn the gate red.
 type Say = (text: string, error?: boolean) => void
@@ -32,16 +37,63 @@ export function readNeeds(text: string): Needs | undefined {
   }
   if (!isRecord(needs)) return undefined
   const bad: string[] = []
+  const results = new Map<string, unknown>()
   let plan: PlanOutput | undefined
   for (const [id, need] of Object.entries(needs)) {
     if (!isRecord(need)) return undefined
+    results.set(id, need.result)
     if (need.result === "failure" || need.result === "cancelled") bad.push(id)
     const output = isRecord(need.outputs) ? need.outputs.plan : undefined
     if (plan === undefined && typeof output === "string") {
       plan = readPlan(output)
     }
   }
-  return { bad, plan }
+  return { bad, results, plan }
+}
+
+// Every check the plan ran here (not adopted) needs a result in this run: a
+// job it needs with the check's id that did not skip, else a job or step
+// named like it that did not skip (jobs API). A skip (the job's own `if:`,
+// or a job it needs skipped) would let the gate go green untested, so it is
+// red. Without the jobs API only ids decide, and the rest is a warning.
+async function plannedRan(
+  env: Env,
+  { results }: Needs,
+  checks: string[],
+  say: Say
+): Promise<boolean> {
+  let ok = true
+  const skipped = checks.filter((c) => results.get(c) === "skipped")
+  for (const name of skipped) {
+    say(
+      `${name} was planned but skipped (its own \`if:\` or a job it needs skipped it).`,
+      true
+    )
+    ok = false
+  }
+  const rest = checks.filter((c) => !results.has(c))
+  if (rest.length === 0) return ok
+  let jobs: Record<string, unknown>[]
+  try {
+    jobs = await runJobs(
+      env,
+      Number(env.GITHUB_RUN_ID),
+      AbortSignal.timeout(TIMEOUT_MS)
+    )
+  } catch (error) {
+    say(
+      `Could not read this run's jobs (${errorText(error)}), so ${rest.join(", ")} could not be confirmed as run; give the gate job \`actions: read\`.`
+    )
+    return ok
+  }
+  for (const name of rest.filter((c) => result(jobs, c) === "none")) {
+    say(
+      `${name} was planned but has no result: its job or step skipped, or none is named "${name}". Name the job (or its step) like the check, or give it \`if: needs.plan.outputs.${name}\` without other conditions that skip it.`,
+      true
+    )
+    ok = false
+  }
+  return ok
 }
 
 // Waits until every adopted check finished in its older run, polling the
@@ -211,6 +263,11 @@ export async function gate(
     )
     return false
   }
+  const planned = plan.checks.filter(
+    (c) => c.decision === "run" && c.adopt === undefined
+  )
+  const names = planned.map((c) => c.name)
+  if (!(await plannedRan(env, needs, names, say))) return false
   const adopted = plan.checks.flatMap(({ name, adopt }) =>
     adopt === undefined ? [] : [{ name, run: adopt }]
   )

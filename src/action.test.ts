@@ -336,3 +336,58 @@ test("no config, or a check that can't be an output, fails the plan job", () => 
   const bad = readRun(named.env, named.clone)
   assert.equal(unreachable(bad, decideRun(bad)).errors.length, 2)
 })
+
+const VARS = {
+  ...CONFIG,
+  vars: { runner: { default: "ubuntu-latest", allow: ["big"] } },
+}
+
+// A push to a side branch; main on origin holds VARS as the base config.
+function withVars(message: string) {
+  const files = { ".skipwise.json": JSON.stringify(VARS) }
+  return setup(VARS, undefined, {
+    event: push("fix"),
+    message,
+    name: "push",
+    files,
+  })
+}
+
+test("a hint var becomes an output; a disallowed one is ignored with a warning", () => {
+  const { clone, env } = withVars("second\n\nSkipwise-Run: docs runner=big")
+  const quick = decideRun(readRun(env, clone))
+  assert.match(outputs(quick), /^build=true\nrunner=big\nplan=/m)
+  assert.match(summary(quick), /Vars: runner=big \(from the hint\)/)
+  const bad = withVars("second\n\nSkipwise-Run: docs runner=gpu os=mac")
+  const ignored = decideRun(readRun(bad.env, bad.clone))
+  assert.match(outputs(ignored), /^runner=ubuntu-latest$/m)
+  assert.match(
+    summary(ignored),
+    /Warning:\*\* Skipwise-Run vars ignored: runner=gpu \("gpu" is not allowed for runner\), os=mac \("os" is not a var in \.skipwise\.json\)/
+  )
+  // A final run, or an error, uses the defaults.
+  const final = withVars("second")
+  assert.match(
+    outputs(decideRun(readRun(final.env, final.clone))),
+    /^runner=ubuntu-latest$/m
+  )
+})
+
+test("a declared var with no output line fails the plan job like a check", () => {
+  const { clone, env } = setup(VARS)
+  mkdirSync(join(clone, ".github/workflows"), { recursive: true })
+  const names = ["plan", "style", "docs", "build"]
+  const lines = names.map((n) => `      ${n}: x\n`).join("")
+  const ci = `jobs:\n  plan:\n    outputs:\n${lines}    steps: []\n`
+  writeFileSync(join(clone, ".github/workflows/ci.yml"), ci)
+  const full = {
+    ...env,
+    GITHUB_WORKFLOW_REF: WORKFLOW_REF,
+    GITHUB_JOB: "plan",
+    GITHUB_ACTION: "skipwise",
+  }
+  const run = readRun(full, clone)
+  assert.deepEqual(unreachable(run, decideRun(run)).errors, [
+    'The plan job has no output "runner": add `runner: ${{ steps.skipwise.outputs.runner }}` under its outputs.',
+  ])
+})

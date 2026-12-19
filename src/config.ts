@@ -13,10 +13,15 @@ export type Check = {
   needs: string[]
 }
 
+// A setting the Skipwise-Run line may pick, such as runner=big; default when
+// the line does not.
+export type Var = { name: string; default: string; allow: string[] }
+
 export type ConfigResult =
   | {
       ok: true
       checks: Check[]
+      vars: Var[]
       skipOnFinal: boolean
       reusePassed: boolean
       stopOnFinal: boolean
@@ -60,6 +65,39 @@ function parseCheck(name: string, raw: unknown): Check | string {
     return `check "${name}" needs must be a list of check names`
   }
   return { name, paths, always, needs }
+}
+
+const VALUE = /^[^\s,=]+$/
+
+function isValue(value: unknown): value is string {
+  return typeof value === "string" && VALUE.test(value)
+}
+
+// A var is an output like a check, so it follows the same name rule; its
+// values have no spaces, commas or "=" (the hint splits on those).
+function parseVars(raw: unknown, checks: string[]): Var[] | string {
+  if (raw === undefined) return []
+  if (!isRecord(raw)) return "vars must be an object"
+  const vars: Var[] = []
+  for (const [name, entry] of Object.entries(raw)) {
+    if (!OUTPUT_NAME.test(name) || name === "plan" || checks.includes(name)) {
+      return `var "${name}" must use letters, digits, _ and -, and not be "plan" or a check name`
+    }
+    if (!isRecord(entry)) return `var "${name}" is not an object`
+    const extra = Object.keys(entry).find(
+      (k) => k !== "default" && k !== "allow"
+    )
+    if (extra !== undefined) return `var "${name}" has unknown key "${extra}"`
+    const { default: value, allow = [] } = entry
+    if (!isValue(value)) {
+      return `var "${name}" needs a default without spaces, commas or "="`
+    }
+    if (!Array.isArray(allow) || !allow.every(isValue)) {
+      return `var "${name}" allow must be a list of values without spaces, commas or "="`
+    }
+    vars.push({ name, default: value, allow })
+  }
+  return vars
 }
 
 export function parseConfig(raw: unknown): ConfigResult {
@@ -110,9 +148,12 @@ export function parseConfig(raw: unknown): ConfigResult {
       }
     }
   }
+  const vars = parseVars(isRecord(raw) ? raw.vars : undefined, names)
+  if (typeof vars === "string") return { ok: false, reason: vars, names }
   return {
     ok: true,
     checks,
+    vars,
     skipOnFinal,
     reusePassed,
     stopOnFinal,

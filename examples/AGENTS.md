@@ -13,6 +13,10 @@
   Skipwise-Run: test,lint
   ```
 
+- To pick a setting the repo allows under `vars` in `.skipwise.json`, add
+  `key=value` to the line (`Skipwise-Run: test runner=big`); a key or value
+  it doesn't allow is ignored with a warning.
+
 - When your last commit should be the final one, add `+full` to its line
   (`Skipwise-Run: test,lint +full`): if that quick run passes, Skipwise
   starts the full run on the same commit by itself, with no extra push.

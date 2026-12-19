@@ -60,12 +60,16 @@ const plan = (stage: string, adopt?: number) =>
     ],
   })
 
-// The gate job's needs input: the plan job, and each of bad with its result.
+// The gate job's needs input: the plan job, the lint job that passed, and
+// each of bad with its result.
 const needsOf = (planText: string, bad: Record<string, string> = {}) =>
   JSON.stringify({
     plan: { result: "success", outputs: { plan: planText } },
     ...Object.fromEntries(
-      Object.entries(bad).map(([id, result]) => [id, { result, outputs: {} }])
+      Object.entries({ lint: "success", ...bad }).map(([id, result]) => [
+        id,
+        { result, outputs: {} },
+      ])
     ),
   })
 
@@ -359,5 +363,79 @@ test("cancelling a replaced run that finished or may not be cancelled never thro
   } finally {
     finished.close()
     refused.close()
+  }
+})
+
+test("a planned check that skipped, or has no job or step, keeps the gate red", async () => {
+  const skipped = await verdict(
+    [],
+    plan("final"),
+    200,
+    [],
+    {},
+    { lint: "skipped" }
+  )
+  assert.equal(skipped.green, false)
+  assert.deepEqual(skipped.said, [
+    [
+      "lint was planned but skipped (its own `if:` or a job it needs skipped it).",
+      true,
+    ],
+  ])
+  assert.deepEqual(skipped.seen, [])
+  // Not a job of its own: the step named like it decides.
+  const needs = JSON.stringify({
+    plan: { result: "success", outputs: { plan: plan("final") } },
+  })
+  const style = (conclusion: string) => ({
+    name: "style",
+    status: "completed",
+    conclusion: "success",
+    steps: [{ name: "lint", conclusion }],
+  })
+  for (const [own, green] of [
+    [[style("success")], true],
+    [[style("skipped")], false],
+    [[{ ...style("success"), steps: [] }], false],
+  ] as const) {
+    const gh = await fakeGitHub([], 200, 202, [...own])
+    const said: [string, boolean][] = []
+    try {
+      const result = await gate(
+        gh.env,
+        readNeeds(needs),
+        (t, e = false) => said.push([t, e]),
+        1
+      )
+      assert.equal(result, green, JSON.stringify(said))
+      if (!green)
+        assert.match(
+          said[0]?.[0] ?? "",
+          /^lint was planned but has no result: .*Name the job \(or its step\) like the check/
+        )
+    } finally {
+      gh.close()
+    }
+  }
+  // Without the jobs API, only a warning: the needs ids still decide.
+  const gh = await fakeGitHub([], 403)
+  const said: [string, boolean][] = []
+  try {
+    assert.equal(
+      await gate(
+        gh.env,
+        readNeeds(needs),
+        (t, e = false) => said.push([t, e]),
+        1
+      ),
+      true
+    )
+    assert.match(
+      said[0]?.[0] ?? "",
+      /lint could not be confirmed as run; give the gate job `actions: read`/
+    )
+    assert.equal(said[0]?.[1], false)
+  } finally {
+    gh.close()
   }
 })
