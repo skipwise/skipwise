@@ -240,7 +240,8 @@ function expand(checks: Check[], lists: Map<string, string[]>): Planned[] {
 }
 
 // Back to one decision per check: an item check runs when one of its items
-// does, and gives that item's reason (or its first item's).
+// does, and gives that item's reason (or its first item's). An item left out
+// of the plan had no changed file.
 function fold(
   result: Plan,
   checks: Check[],
@@ -252,10 +253,12 @@ function fold(
     if (check.items.length === 0) {
       return byName.get(name) ?? { name, run: true, reason: "not planned" }
     }
-    const items = (lists.get(name) ?? []).flatMap((item) => {
-      const unit = byName.get(itemKey(name, item))
-      return unit === undefined ? [] : [{ ...unit, name: item }]
-    })
+    const items = (lists.get(name) ?? []).map((item) => ({
+      run: false,
+      reason: "no matching files changed",
+      ...byName.get(itemKey(name, item)),
+      name: item,
+    }))
     const shown = items.find((i) => i.run) ?? items[0]
     // Without its list it can't skip safely; an empty list has no item to
     // run (and fails the plan job).
@@ -270,11 +273,15 @@ function fold(
 }
 
 // Takes the parsed .skipwise.json and the rest of the input as read; anything
-// it cannot read runs every check. items: per item check, its item folders.
+// it cannot read runs every check. items: per item check, its item folders;
+// changed: per item check, the ones with a changed file, which alone are
+// planned on every stage (a check not in it plans every item).
 export function plan(config: ConfigResult, input: unknown): Plan {
   if (!config.ok) return runAll(config.names, config.reason)
-  const lists = readItems(isRecord(input) ? input.items : undefined)
-  const units = expand(config.checks, lists)
+  const body = isRecord(input) ? input : {}
+  const lists = readItems(body.items)
+  const changed = new Map([...lists, ...readItems(body.changed)])
+  const units = expand(config.checks, changed)
   return fold(planUnits(config, units, input), config.checks, lists)
 }
 

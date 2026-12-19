@@ -67,13 +67,64 @@ export function itemErrors(lists: Map<string, string[]>): string[] {
   return errors
 }
 
-/** The items to run, perJob at a time, each group joined by spaces. */
-function groups(items: string[], perJob: number): string[] {
-  const out: string[] = []
-  for (let i = 0; i < items.length; i += perJob) {
-    out.push(items.slice(i, i + perJob).join(" "))
+// GitHub runs at most this many jobs from one matrix.
+const MAX_JOBS = 256
+
+// Items per group: perJob, or more when perJob would need over MAX_JOBS jobs.
+function groupSize(count: number, perJob: number): number {
+  return Math.max(perJob, Math.ceil(count / MAX_JOBS))
+}
+
+/**
+ * Per item check, only its items that a changed file touches: one under its
+ * folder, or one of the check's shared paths (then every item).
+ */
+export function changedItems(
+  checks: Check[],
+  lists: Map<string, string[]>,
+  files: string[]
+): Map<string, string[]> {
+  const folders = new Set(
+    files.flatMap((f) => [...f.matchAll(/\//g)].map((m) => f.slice(0, m.index)))
+  )
+  const out = new Map(lists)
+  for (const { name, paths } of checks) {
+    const items = lists.get(name)
+    const shared = files.some((f) => paths.some((p) => matches(f, p)))
+    if (items !== undefined && !shared) {
+      out.set(
+        name,
+        items.filter((i) => folders.has(i))
+      )
+    }
   }
   return out
+}
+
+/** The items to run, a group at a time, each group joined by spaces. */
+function groups(items: string[], perJob: number): string[] {
+  const size = groupSize(items.length, perJob)
+  const out: string[] = []
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size).join(" "))
+  }
+  return out
+}
+
+/** Per item check whose groups grew past perJob, a line that says so. */
+export function cappedText(
+  groupsByCheck: Record<string, string[]>,
+  checks: Check[]
+): string[] {
+  return checks.flatMap(({ name, perJob }) => {
+    const count = (groupsByCheck[name] ?? []).join(" ").split(" ").length
+    const size = groupSize(count, perJob)
+    if (size === perJob) return []
+    const jobs = Math.ceil(count / perJob)
+    return [
+      `${name}: ${count} items run as ${Math.ceil(count / size)} jobs of up to ${size} (perJob ${perJob} would be ${jobs} jobs, over GitHub's ${MAX_JOBS}).`,
+    ]
+  })
 }
 
 /** Per item check that runs, its items to run here, perJob to a group. */
@@ -91,7 +142,7 @@ export function runGroups(
   return out
 }
 
-/** Per item check, every item, perJob to a group. */
+/** Per item check, the items given, perJob to a group. */
 export function allGroups(
   lists: Map<string, string[]>,
   checks: Check[]

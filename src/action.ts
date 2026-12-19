@@ -2,11 +2,13 @@ import { appendFileSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { OUTPUT_NAME } from "./config.ts"
-import { hintStage, pickStage } from "./event.ts"
+import { hintStage, pickStage, type Stage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Env, errorText, readRun, type Run } from "./github.ts"
 import {
   allGroups,
+  cappedText,
+  changedItems,
   itemErrors,
   itemLists,
   listItems,
@@ -32,7 +34,8 @@ const LOCAL_WORKFLOW =
 // "+full", so the gate starts the full run when this quick run passes. vars:
 // each declared var's value, and the line's key=value words not used. items:
 // per item check, its item folders; groups: per item check that runs, its
-// items to run here, perJob to a group.
+// items to run here, perJob to a group; notes: lines for the summary about
+// how the items run.
 export type ActionResult = {
   why: string
   final: boolean
@@ -42,6 +45,7 @@ export type ActionResult = {
   vars?: PickedVars
   items?: Map<string, string[]>
   groups?: Record<string, string[]>
+  notes?: string[]
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -67,18 +71,28 @@ function workflowFiles(env: Env, cwd: string): string[] | undefined {
   return [...found]
 }
 
+type Changes = ReturnType<typeof readChanges>
+
+// A quick stage's diff, which it can't plan without; a final stage's only
+// picks the items to run, so one that can't be read runs every item.
+function stageChanges(stage: Stage, cwd: string): Changes | undefined {
+  if (stage.range === undefined) return undefined
+  if (stage.stage === "quick") return readChanges(stage.range, cwd)
+  try {
+    return readChanges(stage.range, cwd)
+  } catch {
+    return undefined
+  }
+}
+
 function planRun(
-  { env, cwd, event, config }: Run,
+  { env, cwd, config }: Run,
   passed: unknown,
-  lists: Map<string, string[]>
+  lists: Map<string, string[]>,
+  stage: Stage,
+  changes: Changes | undefined,
+  scoped: Map<string, string[]> | undefined
 ): ActionResult {
-  const stage = pickStage(
-    env.GITHUB_EVENT_NAME ?? "",
-    event,
-    env.GITHUB_SHA ?? ""
-  )
-  const changes =
-    stage.stage === "quick" ? readChanges(stage.range, cwd) : undefined
   const decided = hintStage(stage, changes, Number(env.GITHUB_RUN_ATTEMPT))
   const workflows = workflowFiles(env, cwd)
   const words = decided.vars ?? []
@@ -88,6 +102,7 @@ function planRun(
       : undefined
   const vars = config.ok ? pickVars(config.vars, words, base) : undefined
   const items = Object.fromEntries(lists)
+  const changed = scoped && Object.fromEntries(scoped)
   if (decided.final) {
     const { why } = decided
     // A push diff covers only that push, not the whole branch, so only a
@@ -103,6 +118,7 @@ function planRun(
         passed,
         workflowFiles: workflows,
         items,
+        changed,
       }),
       vars,
     }
@@ -118,6 +134,7 @@ function planRun(
       passed,
       workflowFiles: workflows,
       items,
+      changed,
     }),
     hint,
     full,
@@ -133,29 +150,50 @@ export function decideRun(
   passed?: unknown,
   lists?: Map<string, string[]>
 ): ActionResult {
-  const { config } = run
+  const { config, env } = run
   if (!config.ok) {
     const { reason, names } = config
     return { why: reason, final: true, plan: runAll(names, reason) }
   }
   let listed = lists
+  let scoped: Map<string, string[]> | undefined
+  const notes = (groups: Record<string, string[]>): string[] => [
+    ...(listed?.size && scoped === undefined
+      ? ["Every item runs: Skipwise could not tell which files changed."]
+      : []),
+    ...cappedText(groups, config.checks),
+  ]
   try {
     listed ??= listItems(run.cwd, config.checks)
-    const result = planRun(run, passed, listed)
+    const event = env.GITHUB_EVENT_NAME ?? ""
+    const stage = pickStage(event, run.event, env.GITHUB_SHA ?? "")
+    const changes = stageChanges(stage, run.cwd)
+    scoped = changes && changedItems(config.checks, listed, changes.files)
+    const result = planRun(run, passed, listed, stage, changes, scoped)
     const groups = runGroups(result.plan, config.checks)
-    return { ...result, items: listed, groups }
+    return { ...result, items: listed, groups, notes: notes(groups) }
   } catch (error) {
     const names = config.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
     const vars = pickVars(config.vars, [], undefined)
-    // Every item of an item check runs, when its items could be listed.
-    const groups = listed && allGroups(listed, config.checks)
+    // The changed items of an item check run (all of them when the changes
+    // weren't read), when its items could be listed; none changed skips it.
+    const lists = scoped ?? listed
+    const groups = lists && allGroups(lists, config.checks)
+    const result = runAll(names, reason)
+    for (const check of result.checks) {
+      if (groups?.[check.name]?.length === 0) {
+        check.run = false
+        check.reason = "no matching files changed"
+      }
+    }
     return {
       why: reason,
       final: true,
-      plan: runAll(names, reason),
+      plan: result,
       vars,
       groups,
+      notes: groups && notes(groups),
     }
   }
 }
