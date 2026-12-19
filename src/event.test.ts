@@ -47,6 +47,13 @@ test("push to a side branch is quick and diffs before..after", () => {
   })
 })
 
+test("push to the default branch is final and keeps before..after for its items", () => {
+  const stage = pickStage("push", push("refs/heads/main"), "")
+  assert.equal(stage.stage, "final")
+  assert.equal(stage.why, "push to the default branch")
+  assert.deepEqual(stage.range && [stage.range.base, stage.range.head], [A, B])
+})
+
 test("final: default branch, merge queue, other events", () => {
   const cases: [string, unknown, RegExp][] = [
     ["push", push("refs/heads/main"), /default branch/],

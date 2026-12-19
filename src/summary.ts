@@ -37,6 +37,7 @@ export function summary(result: ActionResult): string {
   if (decisions.runAll && decisions.reason !== why) {
     lines.push(`Every check runs: ${cell(decisions.reason ?? "")}`, "")
   }
+  for (const note of result.notes ?? []) lines.push(cell(note), "")
   if (decisions.checks.length === 0) {
     lines.push("No checks were read, so every job runs.")
     return `${lines.join("\n")}\n`

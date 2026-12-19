@@ -252,6 +252,10 @@ test("fail open: a git error runs every item of an item check", () => {
     outputs(result).split("\n")[0],
     `ui=${JSON.stringify(["comp/a comp/b", "comp/c"])}`
   )
+  assert.match(
+    summary(result),
+    /Every item runs: Skipwise could not tell which files changed\./
+  )
 })
 
 test("fail open: an unreadable event runs every check", () => {

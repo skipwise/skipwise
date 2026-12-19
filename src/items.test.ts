@@ -5,7 +5,7 @@ import { decideRun, outputs, unreachable } from "./action.ts"
 import { summary } from "./summary.ts"
 import { parseConfig } from "./config.ts"
 import { readRun } from "./github.ts"
-import { itemErrors } from "./items.ts"
+import { allGroups, cappedText, changedItems, itemErrors } from "./items.ts"
 import { plan as planWith } from "./planner.ts"
 import { shallowRepo } from "./test-repo.ts"
 import { writeFileSync } from "node:fs"
@@ -113,6 +113,72 @@ test("final runs every item; a rule file runs every item", () => {
   assert.equal(rule.checks[1]?.items?.length, 3)
 })
 
+test("changed: every stage plans only the changed items", () => {
+  const changed = { ui: ["comp/b"] }
+  const touched = [".skipwise.json", "comp/b/x.ts", "docs/a.md"]
+  for (const input of [
+    { stage: "final", changed },
+    { stage: "quick", changedFiles: touched, changed },
+    { stage: "nope", changed },
+  ]) {
+    assert.deepEqual(picked(input), [
+      ["build", true],
+      ["ui", true, ["comp/b"]],
+      ["docs", true],
+    ])
+  }
+  const result = plan({ stage: "final", changed })
+  assert.deepEqual(result.checks[1]?.items?.[0], {
+    name: "comp/a",
+    run: false,
+    reason: "no matching files changed",
+  })
+  assert.deepEqual(picked({ stage: "final", changed: { ui: [] } }), [
+    ["build", true],
+    ["ui", false, []],
+    ["docs", true],
+  ])
+  assert.deepEqual(picked({ stage: "final", changed: { ui: "x" } })[1], [
+    "ui",
+    true,
+    ["comp/a", "comp/b", "comp/c"],
+  ])
+})
+
+test("changedItems: the items under a changed file; a shared path, all", () => {
+  const config = parseConfig(CONFIG)
+  assert.equal(config.ok, true)
+  if (!config.ok) return
+  const lists = new Map([["ui", ITEMS.ui]])
+  const changed = (files: string[]) =>
+    changedItems(config.checks, lists, files).get("ui")
+  assert.deepEqual(changed(["comp/b/x.ts", "comp/c", ".skipwise.json"]), [
+    "comp/b",
+  ])
+  assert.deepEqual(changed(["comp/a/deep/x.ts"]), ["comp/a"])
+  assert.deepEqual(changed(["shared/x.ts"]), ITEMS.ui)
+  assert.deepEqual(changed(["lib/x"]), [])
+})
+
+test("cap: never more than 256 groups, and the summary says so", () => {
+  const config = parseConfig({ checks: { ui: { items: ["c/*"], perJob: 4 } } })
+  assert.equal(config.ok, true)
+  if (!config.ok) return
+  const items = (n: number) => Array.from({ length: n }, (_, i) => `c/${i}`)
+  const big = allGroups(new Map([["ui", items(1200)]]), config.checks)
+  assert.equal(big.ui?.length, 240)
+  assert.equal(big.ui?.[0]?.split(" ").length, 5)
+  assert.deepEqual(cappedText(big, config.checks), [
+    "ui: 1200 items run as 240 jobs of up to 5 (perJob 4 would be 300 jobs, over GitHub's 256).",
+  ])
+  const all = allGroups(new Map([["ui", items(6300)]]), config.checks)
+  assert.equal(all.ui?.length, 252)
+  assert.equal(all.ui?.join(" ").split(" ").length, 6300)
+  const fits = allGroups(new Map([["ui", items(1024)]]), config.checks)
+  assert.equal(fits.ui?.length, 256)
+  assert.deepEqual(cappedText(fits, config.checks), [])
+})
+
 test("reusePassed: an item that passed earlier is skipped until its files or a shared path change", () => {
   const config = {
     reusePassed: true,
@@ -208,4 +274,37 @@ test("fail open: an item check whose items were not given runs", () => {
     [result.checks[1]?.run, result.checks[1]?.reason],
     [true, "its items were not given"]
   )
+})
+
+test("action: a push to the default branch or a final run with a rule file runs only the changed items", () => {
+  const files = { "comp/b/x.ts": "1", ".github/workflows/ci.yml": "x" }
+  const repo = shallowRepo("second", files)
+  const config = { checks: { ui: { items: ["comp/*"] } } }
+  writeFileSync(join(repo.clone, ".skipwise.json"), JSON.stringify(config))
+  const lists = new Map([["ui", ["comp/a", "comp/b", "comp/c"]]])
+  const eventPath = join(repo.clone, "..", "event.json")
+  const events: [string, unknown][] = [
+    [
+      "push",
+      {
+        ref: "refs/heads/main",
+        before: repo.first,
+        after: repo.second,
+        repository: { default_branch: "main" },
+      },
+    ],
+    ["pull_request", { pull_request: { head: { sha: repo.second } } }],
+  ]
+  for (const [name, event] of events) {
+    writeFileSync(eventPath, JSON.stringify(event))
+    const env = {
+      GITHUB_EVENT_NAME: name,
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_SHA: repo.second,
+    }
+    const result = decideRun(readRun(env, repo.clone), undefined, lists)
+    assert.equal(result.final, true)
+    assert.equal(outputs(result).split("\n")[0], 'ui=["comp/b"]')
+    assert.deepEqual(result.notes, [])
+  }
 })

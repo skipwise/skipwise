@@ -12,8 +12,10 @@ export type Range = {
   configFrom: string
 }
 
+// range on a final stage: a push to the default branch, whose diff picks the
+// items to run.
 export type Stage =
-  | { stage: "final"; why: string }
+  | { stage: "final"; why: string; range?: Range }
   | { stage: "quick"; why: string; range: Range }
 
 export const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/
@@ -56,9 +58,6 @@ function push(event: Record<string, unknown>): Stage {
   if (typeof ref !== "string" || !ref.startsWith("refs/heads/")) {
     return final("push is not to a branch")
   }
-  if (ref === `refs/heads/${String(repo.default_branch)}`) {
-    return final("push to the default branch")
-  }
   if (typeof event.before === "string" && NO_COMMIT.test(event.before)) {
     return final("new branch, nothing to compare with")
   }
@@ -67,18 +66,19 @@ function push(event: Record<string, unknown>): Stage {
   if (before === undefined || after === undefined || event.deleted === true) {
     return final("push commits could not be read")
   }
-  return {
-    stage: "quick",
-    why: "push to a branch",
-    range: {
-      fetch: [before, after],
-      depth: 1,
-      base: before,
-      head: after,
-      hintCommit: after,
-      configFrom: `refs/heads/${String(repo.default_branch)}`,
-    },
+  const main = `refs/heads/${String(repo.default_branch)}`
+  const range = {
+    fetch: [before, after],
+    depth: 1,
+    base: before,
+    head: after,
+    hintCommit: after,
+    configFrom: main,
   }
+  if (ref === main) {
+    return { stage: "final", why: "push to the default branch", range }
+  }
+  return { stage: "quick", why: "push to a branch", range }
 }
 
 // Only a pull request or a push to a side branch can be quick, and only when

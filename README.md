@@ -132,7 +132,9 @@ each one cares about:
 
 ### Rule files
 
-A change to a rule file runs every check, because it can change how CI runs:
+A change to a rule file runs every check (an item check, only its
+[changed items](#split-a-check-into-items)), because it can change how CI
+runs:
 
 - `.skipwise.json` and anything under `.github/actions/`.
 - The workflow file that runs Skipwise (read from `GITHUB_WORKFLOW_REF`),
@@ -316,10 +318,11 @@ matrix spreads them over runners. Name the folders in `items`:
 
 - **`items`:** folder patterns (globs). Each folder in the checkout that
   matches one and holds a tracked file is one item; a change under it runs
-  that item.
+  that item, and only a change under it or in `paths` ever does.
 - **`paths`** (optional with `items`): shared inputs. A change to one runs
   every item.
-- **`perJob`** (optional, default 1): how many items one matrix job runs.
+- **`perJob`** (optional, default 1): how many items one matrix job runs
+  (more when the items would need over 256 jobs).
 
 The check's output is then the items to run, as a JSON list of groups
 (`["components/a components/b", "components/c"]`), or empty when none
@@ -371,11 +374,22 @@ result.
   item that failed (`ui: components/b failed.`) or has no result (a job
   cancelled before it, or no items step), red; an item taken from an older
   run must have passed there.
-- **A quick run runs the changed items** (all of them when a shared path
-  changed); the hint names the check, not items. The final run runs every
-  item, minus reused ones (or only changed ones with `skipOnFinal`). A rule
-  file change runs every item, and a check that needs an item check runs
-  all its items.
+- **Only changed items run, on every run.** An item runs when a file under
+  its folder changed, or a shared path (then every item). That holds for a
+  quick run, the final run, `+full`, a rule file change and a planner
+  error alike, so a repo with thousands of items never runs them all
+  because its workflow changed. The changes are the pull request's (vs its
+  base), or the push's (`before..after`), on the default branch too, where
+  a push that touches no item runs none. The hint names the check, not
+  items; a check that needs an item check needs only its changed items.
+  Items that passed earlier are still reused, and the gate still checks
+  every item that runs.
+- **Unsure = every item.** When Skipwise can't tell what changed (a new
+  branch, `merge_group`, `workflow_dispatch`, a diff git can't read), every
+  item runs, and the summary says why.
+- **At most 256 jobs.** GitHub runs up to 256 jobs from one matrix, so when
+  `perJob` would need more, the groups grow (1,200 items at `perJob` 4 run
+  as 240 jobs of 5) and the summary says so.
 - **A job re-runs whole.** [Retry](#retry-a-failed-job-once-optional) and
   "Re-run failed jobs" run every item of the failed job again; the
   [stop step](#stop-early-optional) after the items step stops the run as
