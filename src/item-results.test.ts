@@ -3,7 +3,7 @@ import { createServer } from "node:http"
 import { test } from "node:test"
 
 import { gate, readNeeds } from "./gate.ts"
-import { itemLine, itemVerdicts, readItemLines } from "./item-results.ts"
+import { itemLine, itemStates, readItemLines } from "./item-results.ts"
 import { runGroup, runItems } from "./item-step.ts"
 
 const stamp = (line: string) => `2026-12-19T00:00:00.0Z ${line}`
@@ -75,17 +75,21 @@ test("verdicts: a fail in any job wins, a running job keeps missing items waitin
     { id: 2, name: "ui (c b)", status: "completed" },
     { id: 3, name: "other (a)", status: "completed" },
   ]
-  assert.deepEqual(await itemVerdicts(get, jobs, { ui: ["a", "b", "c"] }), {
-    failed: ["ui: b"],
-    missing: ["ui: c"],
-    running: [],
-  })
+  const states = async (j: Record<string, unknown>[], items: string[]) =>
+    (await itemStates(get, j, new Map([["ui", items]]))).map((s) => [
+      s.item,
+      s.is,
+    ])
+  assert.deepEqual(await states(jobs, ["a", "b", "c"]), [
+    ["a", "passed"],
+    ["b", "failed"],
+    ["c", "missing"],
+  ])
   const going = [...jobs, { id: 4, name: "ui (d)", status: "in_progress" }]
-  assert.deepEqual(await itemVerdicts(get, going, { ui: ["a", "d"] }), {
-    failed: [],
-    missing: [],
-    running: ["ui: d"],
-  })
+  assert.deepEqual(await states(going, ["a", "d"]), [
+    ["a", "passed"],
+    ["d", "running"],
+  ])
 })
 
 // A local GitHub API: this run's (10) and run 11's jobs, and every job's log.

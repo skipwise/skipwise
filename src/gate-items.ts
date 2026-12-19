@@ -1,5 +1,5 @@
 import { githubRequest, type Env, errorText } from "./github.ts"
-import { itemVerdicts } from "./item-results.ts"
+import { type ItemState, itemStates } from "./item-results.ts"
 import { type PlanOutput } from "./plan-output.ts"
 import { result, runJobs } from "./reuse.ts"
 
@@ -13,6 +13,8 @@ type Say = (text: string, error?: boolean) => void
 export type Adopted = { name: string; run: number; items?: string[] }
 
 export type Outcome = ReturnType<typeof result>
+
+const label = ({ check, item }: ItemState) => `${check}: ${item}`
 // An adopted check's result in its older run; for items, the first that
 // failed (or has no result) is named, and it runs while one has no result
 // and a job of the check is still going.
@@ -24,12 +26,13 @@ export async function adoptedOutcome(
   if (items === undefined) return { name, is: result(jobs, name) }
   const get = (path: string) =>
     githubRequest(env, path, AbortSignal.timeout(TIMEOUT_MS))
-  const { failed, missing, running } = await itemVerdicts(get, jobs, {
-    [name]: items,
-  })
-  if (failed[0] !== undefined) return { name: failed[0], is: "failed" }
-  if (running.length > 0) return { name, is: "running" }
-  if (missing[0] !== undefined) return { name: missing[0], is: "none" }
+  const states = await itemStates(get, jobs, new Map([[name, items]]))
+  const first = (is: ItemState["is"]) => states.find((s) => s.is === is)
+  const failed = first("failed")
+  if (failed !== undefined) return { name: label(failed), is: "failed" }
+  if (first("running") !== undefined) return { name, is: "running" }
+  const missing = first("missing")
+  if (missing !== undefined) return { name: label(missing), is: "none" }
   return { name, is: "success" }
 }
 
@@ -55,33 +58,34 @@ export async function itemsRan(
   plan: PlanOutput,
   say: Say
 ): Promise<boolean> {
-  const expected = Object.fromEntries(
+  const expected = new Map(
     plan.checks.flatMap(({ name, decision, items }) =>
       decision === "run" && items !== undefined
         ? [[name, items.filter((i) => i.decision === "run").map((i) => i.name)]]
         : []
     )
   )
-  if (Object.keys(expected).length === 0) return true
+  if (expected.size === 0) return true
   const signal = AbortSignal.timeout(TIMEOUT_MS)
-  let verdicts: Awaited<ReturnType<typeof itemVerdicts>>
+  let states: ItemState[]
   try {
     const jobs = await runJobs(env, Number(env.GITHUB_RUN_ID), signal)
     const get = (path: string) => githubRequest(env, path, signal)
-    verdicts = await itemVerdicts(get, jobs, expected)
+    states = await itemStates(get, jobs, expected)
   } catch (error) {
     say(
       `Could not read this run's item results (${errorText(error)}); give the gate job \`actions: read\`.`
     )
     return true
   }
-  const { failed, missing, running } = verdicts
-  for (const item of failed) say(`${item} failed.`, true)
-  for (const item of [...missing, ...running]) {
+  const bad = states.filter((s) => s.is !== "passed")
+  for (const state of bad) {
     say(
-      `${item} was planned but has no result: run it with skipwise/skipwise/items@v1 in its check's job.`,
+      state.is === "failed"
+        ? `${label(state)} failed.`
+        : `${label(state)} was planned but has no result: run it with skipwise/skipwise/items@v1 in its check's job.`,
       true
     )
   }
-  return failed.length + missing.length + running.length === 0
+  return bad.length === 0
 }

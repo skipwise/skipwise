@@ -8,6 +8,7 @@ import { test } from "node:test"
 import { adoptedRuns, decideRun, outputs } from "./action.ts"
 import { gate, readNeeds } from "./gate.ts"
 import { readRun } from "./github.ts"
+import { listItems } from "./items.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { cancelRuns } from "./supersede.ts"
 import { git } from "./test-repo.ts"
@@ -178,7 +179,10 @@ async function passedWith(
   const fake = await fakeApi(api)
   try {
     const run = readRun({ ...env(r, fake.url), ...extra }, r.clone)
-    const found = await findPassed(run)
+    const found = await findPassed(
+      run,
+      listItems(r.clone, run.config.ok ? run.config.checks : [])
+    )
     return { passed: found?.passed, open: found?.open, seen: fake.seen }
   } finally {
     fake.close()
@@ -380,7 +384,7 @@ test("API errors, other events and reusePassed off read nothing", async () => {
   const fake = await fakeApi(earlier(r))
   try {
     const push = { ...env(r, fake.url), GITHUB_EVENT_NAME: "push" }
-    assert.equal(await findPassed(readRun(push, r.clone)), undefined)
+    assert.equal(await findPassed(readRun(push, r.clone), new Map()), undefined)
     assert.deepEqual(fake.seen, [])
   } finally {
     fake.close()
@@ -507,7 +511,7 @@ test("simulation: a re-push keeps the slow matrix check running and the gate ado
   const timeline: string[] = []
   try {
     const e = env(r, fake.url)
-    const found = await findPassed(readRun(e, r.clone))
+    const found = await findPassed(readRun(e, r.clone), new Map())
     const result = decideRun(readRun(e, r.clone), found?.passed)
     for (const c of result.plan.checks) {
       timeline.push(
@@ -586,7 +590,7 @@ test("a third push adopts from the first run and cancels the middle one", async 
   const fake = await fakeApi(api)
   try {
     const e = env(r, fake.url)
-    const found = await findPassed(readRun(e, r.clone))
+    const found = await findPassed(readRun(e, r.clone), new Map())
     const result = decideRun(readRun(e, r.clone), found?.passed)
     assert.deepEqual(adoptedRuns(result), [10])
     assert.deepEqual(found?.open, [11, 10])
@@ -612,8 +616,7 @@ test("items: each one reuses its own newest result; a failed item reruns", async
   const tested = JSON.stringify({
     pr: 7,
     merge: r.m0,
-    ran: ["ui"],
-    items: { ui: ["comp/a", "comp/b", "comp/c"] },
+    ran: ["ui", "ui comp/a", "ui comp/b", "ui comp/c"],
   })
   const line = (item: string, passed: boolean) =>
     `2026-12-19T00:00:02Z Skipwise-Item: ${JSON.stringify({ item, passed })}`
@@ -656,8 +659,7 @@ test("items: an item planned in an older run whose job still runs is adopted", a
   const tested = JSON.stringify({
     pr: 7,
     merge: r.m0,
-    ran: ["ui"],
-    items: { ui: ["comp/a", "comp/b"] },
+    ran: ["ui", "ui comp/a", "ui comp/b"],
   })
   const { passed } = await passedWith(r, {
     ...earlier(r),

@@ -1,11 +1,17 @@
 import { appendFileSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { type Check, OUTPUT_NAME } from "./config.ts"
+import { OUTPUT_NAME } from "./config.ts"
 import { hintStage, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Env, errorText, readRun, type Run } from "./github.ts"
-import { groups, itemErrors, listItems, ranItems } from "./items.ts"
+import {
+  itemErrors,
+  itemLists,
+  listItems,
+  ranUnits,
+  runGroups,
+} from "./items.ts"
 import { jobOutputs, workflowPath } from "./job-graph.ts"
 import { type PlanOutput } from "./plan-output.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
@@ -23,7 +29,8 @@ const LOCAL_WORKFLOW =
 // the agent's Skipwise-Run list on a quick run; full: the line also had
 // "+full", so the gate starts the full run when this quick run passes. vars:
 // each declared var's value, and the line's key=value words not used. items:
-// per item check, its item folders.
+// per item check, its item folders; groups: per item check that runs, its
+// items to run here, perJob to a group.
 export type ActionResult = {
   why: string
   final: boolean
@@ -32,6 +39,7 @@ export type ActionResult = {
   full?: boolean
   vars?: PickedVars
   items?: Map<string, string[]>
+  groups?: Record<string, string[]>
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -59,7 +67,8 @@ function workflowFiles(env: Env, cwd: string): string[] | undefined {
 
 function planRun(
   { env, cwd, event, config }: Run,
-  passed: unknown
+  passed: unknown,
+  lists: Map<string, string[]>
 ): ActionResult {
   const stage = pickStage(
     env.GITHUB_EVENT_NAME ?? "",
@@ -76,7 +85,6 @@ function planRun(
       ? baseVars(cwd, stage.range)
       : undefined
   const vars = config.ok ? pickVars(config.vars, words, base) : undefined
-  const lists = config.ok ? listItems(cwd, config.checks) : new Map()
   const items = Object.fromEntries(lists)
   if (decided.final) {
     const { why } = decided
@@ -95,7 +103,6 @@ function planRun(
         items,
       }),
       vars,
-      items: lists,
     }
   }
   const { why, hint, full, changes: read } = decided
@@ -113,21 +120,27 @@ function planRun(
     hint,
     full,
     vars,
-    items: lists,
   }
 }
 
 // Every failure runs every check it can name; with no names, unreachable
 // fails the plan job. passed: earlier passes on this pull request, from
-// findPassed.
-export function decideRun(run: Run, passed?: unknown): ActionResult {
+// findPassed; lists: each item check's items, listed here when not given.
+export function decideRun(
+  run: Run,
+  passed?: unknown,
+  lists?: Map<string, string[]>
+): ActionResult {
   const { config } = run
   if (!config.ok) {
     const { reason, names } = config
     return { why: reason, final: true, plan: runAll(names, reason) }
   }
   try {
-    return planRun(run, passed)
+    const listed = lists ?? listItems(run.cwd, config.checks)
+    const result = planRun(run, passed, listed)
+    const groups = runGroups(result.plan, config.checks)
+    return { ...result, items: listed, groups }
   } catch (error) {
     const names = config.checks.map((c) => c.name)
     const reason = `skipwise error: ${String(error)}`
@@ -179,17 +192,24 @@ export function summary(result: ActionResult): string {
   }
   lines.push("| Check | Decision | Reason |", "| --- | --- | --- |")
   for (const c of decisions.checks) {
-    const decision = c.run ? "run" : "skip"
-    lines.push(`| ${cell(c.name)} | ${decision} | ${cell(c.reason)} |`)
-    for (const i of c.items ?? []) {
-      const item = `${c.name}: ${i.name}`
+    for (const [name, u] of [
+      [c.name, c] as const,
+      ...(c.items ?? []).map((i) => [`${c.name}: ${i.name}`, i] as const),
+    ]) {
       lines.push(
-        `| ${cell(item)} | ${i.run ? "run" : "skip"} | ${cell(i.reason)} |`
+        `| ${cell(name)} | ${u.run ? "run" : "skip"} | ${cell(u.reason)} |`
       )
     }
   }
   return `${lines.join("\n")}\n`
 }
+
+const unit = ({ name, run, reason, adopt }: Plan["checks"][number]) => ({
+  name,
+  decision: run ? ("run" as const) : ("skip" as const),
+  reason,
+  adopt,
+})
 
 // The decisions for the gate, sent as one line of JSON.
 function planOutput({
@@ -203,16 +223,8 @@ function planOutput({
     hint,
     full,
     checks: result.checks.map((c) => ({
-      name: c.name,
-      decision: c.run ? "run" : "skip",
-      reason: c.reason,
-      adopt: c.adopt,
-      items: c.items?.map((i) => ({
-        name: i.name,
-        decision: i.run ? "run" : "skip",
-        reason: i.reason,
-        adopt: i.adopt,
-      })),
+      ...unit(c),
+      items: c.items?.map(unit),
     })),
   }
 }
@@ -229,14 +241,11 @@ export function adoptedRuns({ plan: result }: ActionResult): number[] {
 // GitHub cannot take as an output gets no line; unreachable fails the plan
 // job for it. Each var's value follows, such as
 // `runs-on: ${{ needs.plan.outputs.runner }}`.
-export function outputs(result: ActionResult, checks: Check[] = []): string {
-  const ran = ranItems(result.plan)
+export function outputs(result: ActionResult): string {
   const value = (name: string, run: boolean): string => {
-    const items = ran[name]
+    const groups = result.groups?.[name]
     if (!run) return ""
-    if (items === undefined) return "true"
-    const perJob = checks.find((c) => c.name === name)?.perJob ?? 1
-    return JSON.stringify(groups(items, perJob))
+    return groups === undefined ? "true" : JSON.stringify(groups)
   }
   const lines = result.plan.checks
     .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "plan")
@@ -307,21 +316,17 @@ export function unreachable(
 async function main(): Promise<void> {
   const env = process.env
   const run = readRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
-  const earlier = await findPassed(run)
-  const result = decideRun(run, earlier?.passed)
+  const lists = itemLists(run.cwd, run.config)
+  const earlier = await findPassed(run, lists ?? new Map())
+  const result = decideRun(run, earlier?.passed, lists)
   const text = summary(result)
-  if (env.GITHUB_OUTPUT)
-    appendFileSync(
-      env.GITHUB_OUTPUT,
-      outputs(result, run.config.ok ? run.config.checks : [])
-    )
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
   for (const ignored of ignoredText(result)) {
     console.log(`::warning::${ignored}`)
   }
-  const ran = result.plan.checks.filter((c) => c.run).map((c) => c.name)
-  const tested = testedLine(run, ran, ranItems(result.plan))
+  const tested = testedLine(run, ranUnits(result.plan))
   if (tested !== undefined) console.log(tested)
   const [cancelled, live] = await Promise.all([
     cancelRuns(env, earlier?.open ?? [], adoptedRuns(result)),

@@ -1,6 +1,6 @@
-import type { Check } from "./config.ts"
+import type { Check, ConfigResult } from "./config.ts"
 import { git } from "./git.ts"
-import { matches, type Plan } from "./planner.ts"
+import { itemKey, matches, type Plan } from "./planner.ts"
 
 // An item is a folder name in a matrix value and a space-separated group, so
 // it holds no space or comma.
@@ -30,6 +30,22 @@ export function listItems(cwd: string, checks: Check[]): Map<string, string[]> {
 }
 
 /**
+ * Each item check's items, listed once for reuse and the plan; undefined
+ * when git can't list them, so the plan lists them again and, failing, runs
+ * every check.
+ */
+export function itemLists(
+  cwd: string,
+  config: ConfigResult
+): Map<string, string[]> | undefined {
+  try {
+    return listItems(cwd, config.ok ? config.checks : [])
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Why an item check can't run: no folder matches it, or a folder name
  * would break its matrix value. Each fails the plan job.
  */
@@ -52,7 +68,7 @@ export function itemErrors(lists: Map<string, string[]>): string[] {
 }
 
 /** The items to run, perJob at a time, each group joined by spaces. */
-export function groups(items: string[], perJob: number): string[] {
+function groups(items: string[], perJob: number): string[] {
   const out: string[] = []
   for (let i = 0; i < items.length; i += perJob) {
     out.push(items.slice(i, i + perJob).join(" "))
@@ -60,12 +76,31 @@ export function groups(items: string[], perJob: number): string[] {
   return out
 }
 
-/** The items each item check runs here, by check. */
-export function ranItems(plan: Plan): Record<string, string[]> {
-  const ran = plan.checks.flatMap((c) =>
-    c.items === undefined
-      ? []
-      : [[c.name, c.items.filter((i) => i.run).map((i) => i.name)] as const]
+/** Per item check that runs, its items to run here, perJob to a group. */
+export function runGroups(
+  plan: Plan,
+  checks: Check[]
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const { name, run, items } of plan.checks) {
+    const check = checks.find((c) => c.name === name)
+    if (!run || items === undefined || check === undefined) continue
+    const ran = items.filter((i) => i.run).map((i) => i.name)
+    out[name] = groups(ran, check.perJob)
+  }
+  return out
+}
+
+/** The checks that run here, and each item that runs here by itemKey. */
+export function ranUnits(plan: Plan): string[] {
+  return plan.checks.flatMap((c) =>
+    c.run
+      ? [
+          c.name,
+          ...(c.items ?? [])
+            .filter((i) => i.run)
+            .map((i) => itemKey(c.name, i.name)),
+        ]
+      : []
   )
-  return Object.fromEntries(ran)
 }

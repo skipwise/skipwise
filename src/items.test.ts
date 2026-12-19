@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { decideRun, outputs, summary, unreachable } from "./action.ts"
 import { parseConfig } from "./config.ts"
 import { readRun } from "./github.ts"
-import { groups, itemErrors } from "./items.ts"
+import { itemErrors } from "./items.ts"
 import { plan as planWith } from "./planner.ts"
 import { shallowRepo } from "./test-repo.ts"
 import { writeFileSync } from "node:fs"
@@ -165,11 +165,6 @@ test("an item check with no items skips with a reason, and the plan job fails", 
   )
 })
 
-test("groups: perJob items per matrix job, joined by spaces", () => {
-  assert.deepEqual(groups(["a", "b", "c"], 2), ["a b", "c"])
-  assert.deepEqual(groups(["a", "b"], 1), ["a", "b"])
-})
-
 test("action: lists items from git, outputs the groups to run and the items in the plan", () => {
   const files = {
     "comp/a/x.ts": "1",
@@ -192,8 +187,7 @@ test("action: lists items from git, outputs the groups to run and the items in t
   }
   const run = readRun(env, repo.clone)
   const result = decideRun(run)
-  const checks = run.config.ok ? run.config.checks : []
-  const lines = outputs(result, checks).split("\n")
+  const lines = outputs(result).split("\n")
   assert.equal(lines[0], `ui=${JSON.stringify(["comp/a comp/b", "comp/c"])}`)
   const out = JSON.parse(lines[1]?.slice("plan=".length) ?? "")
   assert.deepEqual(

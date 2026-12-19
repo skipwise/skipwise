@@ -14,13 +14,15 @@ type Unit = { name: string; run: boolean; reason: string; adopt?: number }
 // items: an item check's decision per item, the check runs when one does.
 type Decision = Unit & { items?: Unit[] }
 
-// What separates an item check's name from an item's folder in the planner's
-// names for items (and in passed); neither may hold a space.
-const ITEM_SEP = " "
-
+// An item's name in the plan (and in passed and the tested line): its check
+// and its folder, neither of which may hold a space.
 export function itemKey(check: string, item: string): string {
-  return `${check}${ITEM_SEP}${item}`
+  return `${check} ${item}`
 }
+
+// A check as planned: an item becomes a check of its own, with its item
+// check in parent.
+type Planned = Check & { parent?: string }
 
 // ignored: names in the hint that are not checks.
 export type Plan = {
@@ -105,8 +107,9 @@ function reuse(
   passed: Passed,
   rules: Rules
 ): void {
+  const byName = new Map(checks.map((c) => [c.name, c]))
   for (const decision of decisions) {
-    const check = checks.find((c) => c.name === decision.name)
+    const check = byName.get(decision.name)
     const earlier = passed.get(decision.name)
     if (!decision.run || check === undefined || check.always) continue
     if (earlier === undefined) continue
@@ -139,8 +142,9 @@ function decide(check: Check, files: string[], hint?: string[]): Decision {
 }
 
 // A check that runs also runs every check it needs, and theirs in turn.
-function addNeeds(checks: Check[], decisions: Decision[]): void {
+function addNeeds(checks: Planned[], decisions: Decision[]): void {
   const byName = new Map(decisions.map((d) => [d.name, d]))
+  const shown = new Map(checks.map((c) => [c.name, c.parent ?? c.name]))
   const needs = new Map(checks.map((c) => [c.name, c.needs]))
   const queue = decisions.filter((d) => d.run).map((d) => d.name)
   while (queue.length > 0) {
@@ -149,7 +153,7 @@ function addNeeds(checks: Check[], decisions: Decision[]): void {
       const decision = byName.get(need)
       if (decision === undefined || decision.run) continue
       decision.run = true
-      decision.reason = `needed by ${name.split(ITEM_SEP)[0] ?? name}`
+      decision.reason = `needed by ${shown.get(name) ?? name}`
       delete decision.adopt
       queue.push(need)
     }
@@ -215,7 +219,7 @@ function readItems(value: unknown): Map<string, string[]> {
 // Each item of an item check becomes a check of its own: its folder plus
 // the check's paths, which every item shares. A check that needs an item
 // check needs each of its items.
-function expand(checks: Check[], lists: Map<string, string[]>): Check[] {
+function expand(checks: Check[], lists: Map<string, string[]>): Planned[] {
   const units = (name: string): string[] => {
     const check = checks.find((c) => c.name === name)
     if (check === undefined || check.items.length === 0) return [name]
@@ -227,6 +231,7 @@ function expand(checks: Check[], lists: Map<string, string[]>): Check[] {
     return (lists.get(check.name) ?? []).map((item) => ({
       ...check,
       name: itemKey(check.name, item),
+      parent: check.name,
       paths: [...check.paths, `${item}/**`],
       needs,
       items: [],
@@ -271,7 +276,7 @@ export function plan(config: ConfigResult, input: unknown): Plan {
 
 function planUnits(
   config: ConfigResult & { ok: true },
-  checks: Check[],
+  checks: Planned[],
   input: unknown
 ): Plan {
   const names = checks.map((c) => c.name)
@@ -311,7 +316,7 @@ function planUnits(
     const known = hint?.filter((h) => checkNames.includes(h))
     const ignored = hint?.filter((h) => !checkNames.includes(h)) ?? []
     const narrow = known?.flatMap((h) =>
-      names.filter((n) => n === h || n.startsWith(itemKey(h, "")))
+      checks.filter((c) => (c.parent ?? c.name) === h).map((c) => c.name)
     )
     const result = planQuick(
       body.changedFiles,
