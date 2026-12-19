@@ -130,6 +130,10 @@ function reuse(
 
 export const NOT_CHANGED = "no matching files changed"
 
+// An item skipped because none of its files changed: the summary folds these
+// and the plan output leaves them out, so a huge repo stays small.
+export const unchanged = (u: Unit) => !u.run && u.reason === NOT_CHANGED
+
 function decide(check: Check, files: string[], hint?: string[]): Decision {
   const { name } = check
   if (check.always) return { name, run: true, reason: "marked always" }

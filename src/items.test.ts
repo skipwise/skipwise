@@ -308,3 +308,43 @@ test("action: a push to the default branch or a final run with a rule file runs 
     assert.deepEqual(result.notes, [])
   }
 })
+
+test("10,000 items: the summary and the plan output stay small", () => {
+  const names = Array.from(
+    { length: 10_000 },
+    (_, i) => `packages/content/item-${String(i).padStart(5, "0")}`
+  )
+  const config = parseConfig({ checks: { ui: { items: ["packages/*/*"] } } })
+  for (const ran of [4, 1200]) {
+    const changed = names.slice(0, ran)
+    const result = {
+      why: "quick run",
+      final: false,
+      plan: planWith(config, {
+        stage: "quick",
+        changedFiles: changed.map((n) => `${n}/index.ts`),
+        hint: ["ui"],
+        items: { ui: names },
+        changed: { ui: changed },
+      }),
+    }
+    const text = summary(result)
+    assert.ok(Buffer.byteLength(text) < 1024 * 1024)
+    const skipped = (10_000 - ran).toLocaleString("en-US")
+    assert.ok(
+      text.includes(
+        `| ui: ${skipped} items | skip | no matching files changed |`
+      )
+    )
+    assert.equal(text.includes("| … and 1,150 more |"), ran === 1200)
+    const line = outputs(result)
+      .split("\n")
+      .find((l) => l.startsWith("plan="))
+    assert.ok(Buffer.byteLength(line ?? "") < 512 * 1024)
+    const check = JSON.parse(line?.slice("plan=".length) ?? "").checks[0]
+    assert.deepEqual(
+      [check.items.length, check.itemsTotal, check.itemsSkipped],
+      [ran, 10_000, 10_000 - ran]
+    )
+  }
+})
