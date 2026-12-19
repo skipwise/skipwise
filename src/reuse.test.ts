@@ -89,6 +89,9 @@ type Api = {
   status?: number
   // Jobs of runs other than 11, by run id.
   runJobs?: Record<string, unknown[]>
+  // This run's (12) attempt 1, and its jobs.
+  attempt?: unknown
+  attemptJobs?: unknown[]
 }
 
 async function fakeApi(api: Api) {
@@ -101,6 +104,10 @@ async function fakeApi(api: Api) {
       res.end(JSON.stringify({ workflow_runs: api.runs }))
     } else if (url.includes("/pulls/7/commits")) {
       res.end(JSON.stringify((api.commits ?? []).map((sha) => ({ sha }))))
+    } else if (url.includes("/runs/12/attempts/1/jobs")) {
+      res.end(JSON.stringify({ jobs: api.attemptJobs }))
+    } else if (url.endsWith("/runs/12/attempts/1")) {
+      res.end(JSON.stringify(api.attempt))
     } else if (/\/runs\/\d+\/jobs/.test(url)) {
       const id = /\/runs\/(\d+)\/jobs/.exec(url)?.[1] ?? ""
       const jobs = id === "11" ? api.jobs : api.runJobs?.[id]
@@ -163,10 +170,15 @@ function earlier(r: ReturnType<typeof repo>, tested = {}): Api {
   }
 }
 
-async function passedWith(r: ReturnType<typeof repo>, api: Api) {
+async function passedWith(
+  r: ReturnType<typeof repo>,
+  api: Api,
+  extra: Record<string, string> = {}
+) {
   const fake = await fakeApi(api)
   try {
-    const found = await findPassed(readRun(env(r, fake.url), r.clone))
+    const run = readRun({ ...env(r, fake.url), ...extra }, r.clone)
+    const found = await findPassed(run)
     return { passed: found?.passed, open: found?.open, seen: fake.seen }
   } finally {
     fake.close()
@@ -194,6 +206,28 @@ test("a check that passed earlier is reused; one whose files changed reruns", as
       ],
     ]
   )
+})
+
+test("a re-run reuses what its previous attempt passed on the same commit", async () => {
+  const r = repo()
+  const line = JSON.stringify({ pr: 7, merge: r.m1, ran: ["test"] })
+  const { passed, seen } = await passedWith(
+    r,
+    {
+      runs: [{ id: 12, head_sha: r.h1, head_repository: { id: 1 } }],
+      commits: [r.h0, r.h1],
+      attempt: { id: 12, run_number: 12, head_sha: r.h1, status: "completed" },
+      attemptJobs: [
+        { id: 201, name: "plan", conclusion: "success" },
+        { id: 202, name: "test", conclusion: "success" },
+        { id: 203, name: "docs", conclusion: "skipped" },
+      ],
+      log: `2026-12-19T00:00:01Z Skipwise-Tested: ${line}\n`,
+    },
+    { GITHUB_RUN_ATTEMPT: "2" }
+  )
+  assert.deepEqual(passed, { test: { commit: r.h1, files: [] } })
+  assert.ok(seen.includes("/repos/acme/app/actions/jobs/201/logs"))
 })
 
 test("matrix jobs count for their check only when all of them passed", async () => {

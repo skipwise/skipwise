@@ -18,12 +18,14 @@ const LOCAL_WORKFLOW =
 // final: every check runs because of the stage or an error, or a pull request
 // skips by paths with skipOnFinal, so the gate may turn green. A quick run is
 // never final, even when every check ran. hint is
-// the agent's Skipwise-Run list on a quick run.
+// the agent's Skipwise-Run list on a quick run; full: the line also had
+// "+full", so the gate starts the full run when this quick run passes.
 export type ActionResult = {
   why: string
   final: boolean
   plan: Plan
   hint?: string[]
+  full?: boolean
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -60,7 +62,7 @@ function planRun(
   )
   const changes =
     stage.stage === "quick" ? readChanges(stage.range, cwd) : undefined
-  const decided = hintStage(stage, changes)
+  const decided = hintStage(stage, changes, Number(env.GITHUB_RUN_ATTEMPT))
   const workflows = workflowFiles(env, cwd)
   if (decided.final) {
     const { why } = decided
@@ -79,7 +81,7 @@ function planRun(
       }),
     }
   }
-  const { why, hint, changes: read } = decided
+  const { why, hint, full, changes: read } = decided
   return {
     why,
     final: false,
@@ -91,6 +93,7 @@ function planRun(
       workflowFiles: workflows,
     }),
     hint,
+    full,
   }
 }
 
@@ -145,13 +148,14 @@ export function summary(result: ActionResult): string {
 // The decisions as one line of JSON, for report mode in the gate job. job:
 // the plan job's id, so the gate can tell which job outputs are the plan's.
 function planJson(
-  { final, plan: result, hint = [] }: ActionResult,
+  { final, plan: result, hint = [], full = false }: ActionResult,
   job?: string
 ): string {
   return JSON.stringify({
     stage: final ? "final" : "quick",
     job,
     hint,
+    full,
     checks: result.checks.map((c) => ({
       name: c.name,
       decision: c.run ? "run" : "skip",

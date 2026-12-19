@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
+import { mkdtempSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 
 import { gate } from "./gate.ts"
@@ -15,9 +18,11 @@ async function fakeGitHub(
   own: unknown[] = []
 ) {
   const seen: string[] = []
+  const bodies: string[] = []
   const server = createServer((req, res) => {
     const url = req.url ?? ""
     seen.push(`${req.method} ${url}`)
+    req.on("data", (chunk: Buffer) => bodies.push(String(chunk)))
     res.statusCode = url.endsWith("/cancel") ? cancelStatus : status
     if (url.includes("/actions/runs/10/jobs")) {
       res.end(JSON.stringify({ jobs: own }))
@@ -37,7 +42,7 @@ async function fakeGitHub(
     GITHUB_RUN_ID: "10",
     INPUT_TOKEN: "gh-token",
   }
-  return { seen, env, close: () => server.close() }
+  return { seen, bodies, env, close: () => server.close() }
 }
 
 const plan = (stage: string, adopt?: number) =>
@@ -54,17 +59,18 @@ async function verdict(
   jobs: unknown[],
   planText: string,
   status = 200,
-  own: unknown[] = []
+  own: unknown[] = [],
+  extra: Record<string, string> = {}
 ) {
   const gh = await fakeGitHub(jobs, status, 202, own)
   const said: [string, boolean][] = []
   try {
     const green = await gate(
-      { ...gh.env, INPUT_PLAN: planText },
+      { ...gh.env, INPUT_PLAN: planText, ...extra },
       (text, error = false) => said.push([text, error]),
       1
     )
-    return { green, said, seen: gh.seen }
+    return { green, said, seen: gh.seen, bodies: gh.bodies }
   } finally {
     gh.close()
   }
@@ -153,6 +159,53 @@ test("a quick run waits for the adopted check, then stays red", async () => {
       true,
     ],
   ])
+})
+
+test("a passed +full quick run starts the full run and stays red", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-"))
+  const eventPath = join(dir, "event.json")
+  writeFileSync(
+    eventPath,
+    JSON.stringify({ repository: { default_branch: "main" } })
+  )
+  const pr = { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath }
+  const full = JSON.stringify({ stage: "quick", full: true, checks: [] })
+  const started = await verdict([], full, 200, [], pr)
+  assert.equal(started.green, false)
+  assert.ok(
+    started.seen.includes(
+      "POST /repos/acme/app/actions/workflows/skipwise-after.yml/dispatches"
+    )
+  )
+  assert.deepEqual(JSON.parse(started.bodies.join("")), {
+    ref: "main",
+    inputs: { run: "10" },
+  })
+  assert.equal(started.said.at(-1)?.[1], false)
+  const missing = await verdict([], full, 404, [], pr)
+  assert.match(
+    missing.said.at(-1)?.[0] ?? "",
+    /skipwise-after.yml is not on the default branch/
+  )
+  assert.equal(missing.said.at(-1)?.[1], true)
+  const push = await verdict([], full, 200, [], { GITHUB_EVENT_NAME: "push" })
+  assert.equal(
+    push.seen.some((u) => u.includes("dispatches")),
+    false
+  )
+  assert.equal(push.said.at(-1)?.[1], true)
+  // A failed job keeps it red without starting anything.
+  const failed = await verdict(
+    [],
+    full,
+    200,
+    [{ name: "lint", status: "completed", conclusion: "failure" }],
+    pr
+  )
+  assert.equal(
+    failed.seen.some((u) => u.includes("dispatches")),
+    false
+  )
 })
 
 test("no plan, a malformed plan or a run unreadable three times in a row is red", async () => {
