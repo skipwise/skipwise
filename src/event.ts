@@ -92,25 +92,40 @@ export function pickStage(
   return final(`event "${name}" runs every check`)
 }
 
+// The word on the Skipwise-Run line that asks for the full run once the
+// quick run passes.
+const FULL = "+full"
+
 // A quick stage stays quick only when the head commit message (from changes,
-// undefined when nothing was read) has a Skipwise-Run line; hint is that list.
+// undefined when nothing was read) has a Skipwise-Run line; hint is that list
+// without "+full", and full says whether it had "+full". attempt is the run's
+// GITHUB_RUN_ATTEMPT: a re-run of a "+full" quick run is the full run.
 export function hintStage<T extends { message: string }>(
   stage: Stage,
-  changes: T | undefined
+  changes: T | undefined,
+  attempt = 1
 ):
   | { final: true; why: string }
-  | { final: false; why: string; hint: string[]; changes: T } {
+  | { final: false; why: string; hint: string[]; full: boolean; changes: T } {
   if (stage.stage === "final" || changes === undefined) {
     return { final: true, why: stage.why }
   }
-  const hint = parseHint(changes.message)
-  if (hint === undefined) {
+  const line = parseHint(changes.message)
+  if (line === undefined) {
     return { final: true, why: "no Skipwise-Run line in the head commit" }
+  }
+  const full = line.includes(FULL)
+  if (full && attempt > 1) {
+    return {
+      final: true,
+      why: `full run asked with ${FULL} (attempt ${attempt})`,
+    }
   }
   return {
     final: false,
     why: `${stage.why} with a Skipwise-Run line`,
-    hint,
+    hint: line.filter((n) => n !== FULL),
+    full,
     changes,
   }
 }

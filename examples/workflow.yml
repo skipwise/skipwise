@@ -74,7 +74,9 @@ jobs:
     # longest check.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions: { actions: read }
+    # actions: write starts the full run after a passed "+full" quick run
+    # (with examples/skipwise-after.yml); read is enough without it.
+    permissions: { actions: write }
     steps:
       - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1

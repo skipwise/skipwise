@@ -57,13 +57,17 @@ export async function prRuns(
   )
 }
 
-// The jobs of a run's latest attempt.
+// The jobs of a run's latest attempt, or of the given attempt.
 export async function runJobs(
   env: Env,
   id: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  attempt?: number
 ): Promise<Record<string, unknown>[]> {
-  const path = `/actions/runs/${id}/jobs?filter=latest&per_page=100`
+  const path =
+    attempt === undefined
+      ? `/actions/runs/${id}/jobs?filter=latest&per_page=100`
+      : `/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`
   const body: unknown = await (await githubRequest(env, path, signal)).json()
   return records(isRecord(body) ? body.jobs : [])
 }
@@ -188,12 +192,22 @@ async function search(run: Run, names: string[]): Promise<Earlier> {
   const current = { sha, base: parents(cwd, sha)[0] }
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const get = (path: string) => githubRequest(env, path, signal)
-  const [runs, commitsBody] = await Promise.all([
+  // A re-run (such as the full run "+full" starts) also reuses what its
+  // previous attempt passed, as the newest candidate.
+  const previous = Number(env.GITHUB_RUN_ATTEMPT) - 1
+  const ownRun = `/actions/runs/${env.GITHUB_RUN_ID ?? ""}`
+  const [others, commitsBody, before] = await Promise.all([
     prRuns(env, pr, signal),
     get(`/pulls/${pr.number}/commits?per_page=${MAX_COMMITS}`).then(
       (r): Promise<unknown> => r.json()
     ),
+    previous >= 1
+      ? get(`${ownRun}/attempts/${previous}`).then((r): Promise<unknown> =>
+          r.json()
+        )
+      : undefined,
   ])
+  const runs = isRecord(before) ? [before, ...others] : others
   const prCommits = records(commitsBody).map((c) => c.sha)
   if (prCommits.length >= MAX_COMMITS) {
     throw new Error(`the pull request has ${MAX_COMMITS}+ commits`)
@@ -206,7 +220,9 @@ async function search(run: Run, names: string[]): Promise<Earlier> {
     .map((r) => Number(r.id))
   // Every candidate's jobs at once; logs and git only for the runs walked.
   const jobLists = await Promise.all(
-    runs.map((r) => runJobs(env, Number(r.id), signal))
+    runs.map((r) =>
+      runJobs(env, Number(r.id), signal, r === before ? previous : undefined)
+    )
   )
   const pending = new Set(names)
   const passed: [string, Passed[string]][] = []

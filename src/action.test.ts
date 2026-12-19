@@ -88,6 +88,32 @@ test("the commit line, not draft status, picks quick or final", () => {
   }
 })
 
+test("+full stays quick on attempt 1 and is the full run on a re-run", () => {
+  const message = "second\n\nSkipwise-Run: docs +full"
+  const first = setup(CONFIG, undefined, { message })
+  const quick = decideRun(readRun(first.env, first.clone))
+  assert.equal(quick.final, false)
+  assert.deepEqual(quick.hint, ["docs"])
+  assert.equal(quick.plan.ignored, undefined)
+  const plan = outputs(quick)
+    .split("\n")
+    .find((l) => l.startsWith("plan="))
+  assert.equal(JSON.parse(plan?.slice("plan=".length) ?? "").full, true)
+  const again = setup({ ...CONFIG, skipOnFinal: true }, undefined, { message })
+  const env = { ...again.env, GITHUB_RUN_ATTEMPT: "2" }
+  const full = decideRun(readRun(env, again.clone))
+  assert.equal(full.final, true)
+  assert.equal(full.why, "full run asked with +full (attempt 2)")
+  // skipOnFinal still skips by paths on this full run.
+  assert.deepEqual(
+    full.plan.checks.map((c) => c.run),
+    [true, true, false]
+  )
+  const plain = setup(CONFIG)
+  const rerun = { ...plain.env, GITHUB_RUN_ATTEMPT: "2" }
+  assert.equal(decideRun(readRun(rerun, plain.clone)).final, false)
+})
+
 test("skipOnFinal: a final run skips by paths and stays final", () => {
   const config = { ...CONFIG, skipOnFinal: true }
   const { clone, env } = setup(config, undefined, { message: "second" })
@@ -123,6 +149,7 @@ test("outputs end with final, and a check named final makes all run", () => {
     stage: "quick",
     job: "plan",
     hint: ["docs"],
+    full: false,
     checks: [
       { name: "style", decision: "skip", reason: "not in the agent hint" },
       { name: "docs", decision: "run", reason: "a.txt changed" },

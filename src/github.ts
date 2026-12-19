@@ -39,19 +39,28 @@ export class GitHubError extends Error {
   }
 }
 
-// A request (GET unless method says otherwise) on this repository in the
-// GitHub API with the job's token. Throws a GitHubError when GitHub does not
-// answer 2xx.
+// A request (GET unless method says otherwise, with an optional JSON body)
+// on this repository in the GitHub API with the job's token. Throws a
+// GitHubError when GitHub does not answer 2xx.
 export async function githubRequest(
   env: Env,
   path: string,
   signal: AbortSignal,
-  { accept = "application/vnd.github+json", method = "GET" } = {}
+  {
+    accept = "application/vnd.github+json",
+    method = "GET",
+    body,
+  }: { accept?: string; method?: string; body?: unknown } = {}
 ): Promise<Response> {
   const api = env.GITHUB_API_URL ?? "https://api.github.com"
   const response = await fetch(`${api}/repos/${env.GITHUB_REPOSITORY}${path}`, {
     method,
-    headers: { authorization: `Bearer ${env.INPUT_TOKEN ?? ""}`, accept },
+    headers: {
+      authorization: `Bearer ${env.INPUT_TOKEN ?? ""}`,
+      accept,
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   })
   if (!response.ok) throw new GitHubError(response.status)

@@ -1,0 +1,20 @@
+# Copy to .github/workflows/skipwise-after.yml and merge it to the default
+# branch. Skipwise's helper: after a passed "+full" quick run, the gate
+# starts it, and it re-runs that run as the full run.
+name: Skipwise after
+
+on:
+  workflow_dispatch:
+    inputs:
+      run: { required: true }
+
+permissions: { actions: write, contents: read, pull-requests: read }
+
+jobs:
+  after:
+    runs-on: ubuntu-latest
+    steps:
+      - if: github.event_name == 'workflow_dispatch'
+        uses: skipwise/skipwise/full@v1
+        with:
+          run: ${{ inputs.run }}

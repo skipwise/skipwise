@@ -99,7 +99,7 @@ async function decide(
     commitMessage(env, stage.range.hintCommit, signal),
     replaced(env, event, signal),
   ])
-  const decided = hintStage(stage, { message })
+  const decided = hintStage(stage, { message }, Number(env.GITHUB_RUN_ATTEMPT))
   if (decided.final) return full(decided.why)
   return newer ? NEWER : cancelling(`Quick run (${decided.why})`)
 }
