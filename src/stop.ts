@@ -9,7 +9,8 @@ import {
   githubRequest,
   readRun,
 } from "./github.ts"
-import { prRuns, readPr } from "./reuse.ts"
+import { failedSteps } from "./gate.ts"
+import { prRuns, readPr, runJobs } from "./reuse.ts"
 
 const TIMEOUT_MS = 10_000
 
@@ -123,13 +124,17 @@ export async function stop(
       return
     }
     const signal = AbortSignal.timeout(TIMEOUT_MS)
-    const { cancel, text } = await decide(
-      env,
-      event,
-      config.stopOnFinal,
-      signal
-    )
-    say({ text, warning: false })
+    // The failed step's name leads the line, read next to the decision; a
+    // failed read leaves the line as it is.
+    const [{ cancel, text }, failed] = await Promise.all([
+      decide(env, event, config.stopOnFinal, signal),
+      runJobs(env, Number(env.GITHUB_RUN_ID), signal).then(
+        failedSteps,
+        () => []
+      ),
+    ])
+    const named = failed.map((line) => `${line}. `).join("")
+    say({ text: `${named}${text}`, warning: false })
     if (!cancel) return
     await githubRequest(
       env,

@@ -87,13 +87,48 @@ async function waitAdopted(
   return true
 }
 
-// The gate's verdict for this run. true (green) only on a full run whose
-// adopted checks all passed in their older runs.
+// "<job> failed at step <step>" for each job with a failed step. A job the
+// stop step cancelled after its step failed keeps that step's failure.
+export function failedSteps(jobs: Record<string, unknown>[]): string[] {
+  return jobs.flatMap((job) => {
+    const steps = Array.isArray(job.steps) ? job.steps.filter(isRecord) : []
+    const step = steps.find((s) => s.conclusion === "failure")
+    return step === undefined
+      ? []
+      : [`${String(job.name)} failed at step ${String(step.name)}`]
+  })
+}
+
+// Red with the failed step's name when a finished job of this run failed or
+// was cancelled. A read error says nothing: the workflow's own failure check
+// keeps the gate red.
+async function runFailed(env: Env, say: Say): Promise<boolean> {
+  let jobs: Record<string, unknown>[]
+  try {
+    const run = Number(env.GITHUB_RUN_ID)
+    jobs = await runJobs(env, run, AbortSignal.timeout(TIMEOUT_MS))
+  } catch {
+    return false
+  }
+  const done = jobs.filter((j) => j.status === "completed")
+  const named = failedSteps(done)
+  for (const line of named) say(line, true)
+  if (named.length > 0) return true
+  const bad = done.some(
+    (j) => j.conclusion === "failure" || j.conclusion === "cancelled"
+  )
+  if (bad) say("A check failed or was cancelled.", true)
+  return bad
+}
+
+// The gate's verdict for this run. true (green) only on a full run where no
+// job failed and whose adopted checks all passed in their older runs.
 export async function gate(
   env: Env,
   say: Say,
   pollMs = POLL_MS
 ): Promise<boolean> {
+  if (await runFailed(env, say)) return false
   const plan = readPlan(env.INPUT_PLAN ?? "")
   if (plan === undefined) {
     say("No answer from Skipwise, so this is not a full run.", true)

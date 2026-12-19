@@ -79,7 +79,9 @@ jobs:
       - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
       # Green only after a full run whose checks all passed: a quick run, or
-      # no answer from Skipwise, keeps the gate red.
-      - uses: skipwise/skipwise/gate@v1
+      # no answer from Skipwise, keeps the gate red. It runs after a failure
+      # too, to name the failed step ("test failed at step Run npm test").
+      - if: always()
+        uses: skipwise/skipwise/gate@v1
         with:
           plan: ${{ needs.plan.outputs.plan }}

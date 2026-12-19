@@ -13,9 +13,14 @@ const MERGE = "b".repeat(40)
 type Seen = { method: string; url: string; auth: string }
 
 // A local server plays the GitHub API: the head commit answers with message,
-// the branch's runs (this one, number 5, plus 6 when newer), and the cancel
-// call with cancelStatus.
-async function fakeGitHub(message: string, cancelStatus = 202, newer = false) {
+// the branch's runs (this one, number 5, plus 6 when newer), this run's jobs
+// when given, and the cancel call with cancelStatus.
+async function fakeGitHub(
+  message: string,
+  cancelStatus = 202,
+  newer = false,
+  jobs?: unknown[]
+) {
   const seen: Seen[] = []
   const server = createServer((req, res) => {
     const url = req.url ?? ""
@@ -26,6 +31,10 @@ async function fakeGitHub(message: string, cancelStatus = 202, newer = false) {
     })
     if (url.endsWith(`/commits/${HEAD}`)) {
       res.end(JSON.stringify({ commit: { message } }))
+      return
+    }
+    if (jobs !== undefined && url.includes("/actions/runs/42/jobs")) {
+      res.end(JSON.stringify({ jobs }))
       return
     }
     const repo = { id: 1 }
@@ -84,6 +93,8 @@ function setup(
   }
   return { cwd, env }
 }
+
+const JOBS = "/repos/acme/app/actions/runs/42/jobs?filter=latest&per_page=100"
 
 const cancels = (seen: Seen[]) =>
   seen.filter(
@@ -179,7 +190,7 @@ test("stopOnFinal: a run a newer push replaced is still never cancelled", async 
   }
 })
 
-test("stopOnFinal: a merge queue run is cancelled with no other call", async () => {
+test("stopOnFinal: a merge queue run reads its jobs and is cancelled, nothing else", async () => {
   const gh = await fakeGitHub("run every check")
   try {
     const { cwd, env } = setup(gh.base, {
@@ -189,20 +200,43 @@ test("stopOnFinal: a merge queue run is cancelled with no other call", async () 
     await said(env, cwd)
     assert.deepEqual(
       gh.seen.map((r) => r.url),
-      ["/repos/acme/app/actions/runs/42/cancel"]
+      [JOBS, "/repos/acme/app/actions/runs/42/cancel"]
     )
   } finally {
     gh.close()
   }
 })
 
-test("a final event makes no API call at all", async () => {
+test("a final event reads only this run's jobs", async () => {
   const gh = await fakeGitHub("fix\n\nSkipwise-Run: test")
   try {
     const { cwd, env } = setup(gh.base, { name: "merge_group" })
     const [outcome] = await said(env, cwd)
     assert.match(outcome?.text ?? "", /^Full run \(merge queue\)/)
-    assert.deepEqual(gh.seen, [])
+    assert.deepEqual(
+      gh.seen.map((r) => r.url),
+      [JOBS]
+    )
+  } finally {
+    gh.close()
+  }
+})
+
+test("the failed step leads the line", async () => {
+  const style = {
+    name: "style",
+    status: "in_progress",
+    steps: [{ name: "Run npm run lint", conclusion: "failure" }],
+  }
+  const gh = await fakeGitHub("run every check", 202, false, [style])
+  try {
+    const { cwd, env } = setup(gh.base, { stopOnFinal: true })
+    assert.deepEqual(await said(env, cwd), [
+      {
+        text: "style failed at step Run npm run lint. stopOnFinal is on and this job failed: cancelling the rest of this run.",
+        warning: false,
+      },
+    ])
   } finally {
     gh.close()
   }
