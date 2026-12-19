@@ -5,11 +5,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
+import { type PlanOutput } from "./plan-output.ts"
 import { report } from "./report.ts"
 
-const PLAN = {
+const PLAN: PlanOutput = {
   stage: "quick",
   hint: ["types"],
+  full: false,
   checks: [
     { name: "types", decision: "run", reason: "src/a.ts changed" },
     { name: "e2e", decision: "skip", reason: "not in the agent hint" },
@@ -83,8 +85,6 @@ function env(base: string, extra: Record<string, string> = {}) {
     JSON.stringify({ pull_request: { head: { sha: "h".repeat(40) } } })
   )
   return {
-    INPUT_REPORT: "true",
-    INPUT_PLAN: JSON.stringify(PLAN),
     INPUT_ENDPOINT: `${base}/`,
     INPUT_TOKEN: "gh-token",
     GITHUB_API_URL: base,
@@ -104,7 +104,7 @@ function env(base: string, extra: Record<string, string> = {}) {
 test("report sends the plan with job timings, signed with the OIDC token", async () => {
   const fake = await fakeServer()
   try {
-    const line = await report(env(fake.base))
+    const line = await report(env(fake.base), PLAN)
     assert.equal(line, `Skipwise: run reported to ${fake.base}`)
     assert.deepEqual(fake.seen.map((r) => [r.url, r.auth]).sort(), [
       ["/api/v1/runs", "Bearer jwt-123"],
@@ -150,13 +150,6 @@ test("errors become warnings, never a failure", async () => {
   try {
     const cases: [Record<string, string>, RegExp][] = [
       [{}, /the Skipwise endpoint answered 500/],
-      [{ INPUT_PLAN: "" }, /JSON/],
-      [{ INPUT_PLAN: "{}" }, /not a Skipwise plan/],
-      [
-        { INPUT_PLAN: '{"stage":"quick","hint":[],"checks":[{}]}' },
-        /not a Skipwise plan/,
-      ],
-      [{ ACTIONS_ID_TOKEN_REQUEST_URL: "" }, /id-token: write/],
       [
         { ACTIONS_ID_TOKEN_REQUEST_URL: "http://127.0.0.1:1/x?" },
         /fetch failed/,
@@ -171,10 +164,27 @@ test("errors become warnings, never a failure", async () => {
       [{ INPUT_ENDPOINT: "not a url" }, /Invalid URL/],
     ]
     for (const [extra, message] of cases) {
-      const line = await report(env(fake.base, extra))
+      const line = await report(env(fake.base, extra), PLAN)
       assert.match(line, /^::warning::Skipwise could not report this run: /)
       assert.match(line, message)
     }
+  } finally {
+    fake.close()
+  }
+})
+
+test("without an OIDC token (Dependabot, a fork) nothing is sent: one plain line", async () => {
+  const fake = await fakeServer()
+  try {
+    const line = await report(
+      env(fake.base, { ACTIONS_ID_TOKEN_REQUEST_URL: "" }),
+      PLAN
+    )
+    assert.match(
+      line,
+      /^Skipwise: not reported to the dashboard \(no OIDC token/
+    )
+    assert.equal(fake.seen.length, 0)
   } finally {
     fake.close()
   }
@@ -204,9 +214,10 @@ test("reasons that could name files or commit text are replaced", async () => {
     ["not in the agent hint", "not in the agent hint"],
     ["changed files missing or empty", "other"],
   ]
-  const plan = {
+  const plan: PlanOutput = {
     stage: "final",
     hint: [],
+    full: false,
     checks: reasons.map(([reason], i) => ({
       name: `c${i}`,
       decision: "run",
@@ -214,7 +225,7 @@ test("reasons that could name files or commit text are replaced", async () => {
     })),
   }
   try {
-    await report(env(fake.base, { INPUT_PLAN: JSON.stringify(plan) }))
+    await report(env(fake.base), plan)
     const post = fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
     const sent: { checks: { reason: string }[] } = JSON.parse(post)
     assert.deepEqual(
@@ -240,7 +251,7 @@ test("the job graph is sent from the checkout, else from the contents API", asyn
   }
   const sent = async (more: Record<string, string> = {}) => {
     fake.seen.length = 0
-    await report(env(fake.base, { ...extra, ...more }))
+    await report(env(fake.base, { ...extra, ...more }), PLAN)
     return fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
   }
   try {
@@ -277,7 +288,7 @@ test("the job graph is sent from the checkout, else from the contents API", asyn
 
 test("only check names leave the hint; odd check names are left out", async () => {
   const fake = await fakeServer()
-  const plan = {
+  const plan: PlanOutput = {
     ...PLAN,
     hint: ["types", "types", "free text from a commit", "e2e"],
     checks: [
@@ -287,7 +298,7 @@ test("only check names leave the hint; odd check names are left out", async () =
     ],
   }
   try {
-    await report(env(fake.base, { INPUT_PLAN: JSON.stringify(plan) }))
+    await report(env(fake.base), plan)
     const post = fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
     const sent: { hint: string[]; checks: { name: string }[] } =
       JSON.parse(post)
@@ -304,7 +315,7 @@ test("only check names leave the hint; odd check names are left out", async () =
 test("a token that may not read jobs still sends the run, untimed", async () => {
   const fake = await fakeServer()
   try {
-    const line = await report(env(fake.base, { INPUT_TOKEN: "no-jobs" }))
+    const line = await report(env(fake.base, { INPUT_TOKEN: "no-jobs" }), PLAN)
     assert.equal(line, `Skipwise: run reported to ${fake.base}`)
     const post = fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
     const sent: { checks: { job?: unknown }[] } = JSON.parse(post)
@@ -321,7 +332,7 @@ test("the jobs API is read a page at a time, up to 200 jobs", async () => {
   const filler = Array.from({ length: 100 }, (_, i) => ({ name: `j${i}` }))
   const fake = await fakeServer(201, filler)
   try {
-    await report(env(fake.base))
+    await report(env(fake.base), PLAN)
     const pages = fake.seen.filter((r) => r.url.includes("/jobs?"))
     assert.deepEqual(
       pages.map((r) => r.url.slice(r.url.indexOf("?"))),

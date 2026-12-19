@@ -3,15 +3,17 @@ import { createServer } from "node:http"
 import { test } from "node:test"
 
 import { sendPlan } from "./live-plan.ts"
+import { type PlanOutput } from "./plan-output.ts"
 
-const PLAN = JSON.stringify({
+const PLAN: PlanOutput = {
   stage: "quick",
   hint: ["types"],
+  full: false,
   checks: [
     { name: "types", decision: "run", reason: "src/secret-file.ts changed" },
     { name: "e2e", decision: "skip", reason: "not in the agent hint" },
   ],
-})
+}
 
 type Seen = { url: string; auth: string; body: string }
 

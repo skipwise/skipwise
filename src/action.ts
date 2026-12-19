@@ -5,9 +5,9 @@ import { OUTPUT_NAME } from "./config.ts"
 import { hintStage, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Env, errorText, readRun, type Run } from "./github.ts"
-import { workflowPath } from "./job-graph.ts"
+import { jobOutputs, workflowPath } from "./job-graph.ts"
+import { type PlanOutput } from "./plan-output.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
-import { report } from "./report.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { cancelRuns } from "./supersede.ts"
@@ -97,9 +97,9 @@ function planRun(
   }
 }
 
-// Every failure runs every check: unknown names leave the outputs empty, and
-// the workflow treats an empty output as "run". passed: earlier passes on this
-// pull request, from findPassed.
+// Every failure runs every check it can name; with no names, unreachable
+// fails the plan job. passed: earlier passes on this pull request, from
+// findPassed.
 export function decideRun(run: Run, passed?: unknown): ActionResult {
   const { config } = run
   if (!config.ok) {
@@ -145,15 +145,15 @@ export function summary(result: ActionResult): string {
   return `${lines.join("\n")}\n`
 }
 
-// The decisions as one line of JSON, for report mode in the gate job. job:
-// the plan job's id, so the gate can tell which job outputs are the plan's.
-function planJson(
-  { final, plan: result, hint = [], full = false }: ActionResult,
-  job?: string
-): string {
-  return JSON.stringify({
+// The decisions for the gate, sent as one line of JSON.
+function planOutput({
+  final,
+  plan: result,
+  hint = [],
+  full = false,
+}: ActionResult): PlanOutput {
+  return {
     stage: final ? "final" : "quick",
-    job,
     hint,
     full,
     checks: result.checks.map((c) => ({
@@ -162,7 +162,7 @@ function planJson(
       reason: c.reason,
       adopt: c.adopt,
     })),
-  })
+  }
 }
 
 // The older runs whose still-running checks this run takes the results of.
@@ -170,32 +170,80 @@ export function adoptedRuns({ plan: result }: ActionResult): number[] {
   return [...new Set(result.checks.flatMap((c) => c.adopt ?? []))]
 }
 
-// A name GitHub cannot take as an output is left out, so its job runs. A
-// check named "final" only appears in an invalid config, where final is true.
-// final stays false while a check's result is still running in an older run:
-// only the gate action, which waits for it, may turn such a run green.
-export function outputs(result: ActionResult, job?: string): string {
+// "true" runs a check's job and empty skips it, so a job reads
+// `if: needs.plan.outputs.<check>`. A name GitHub cannot take as an output
+// gets no line; unreachable fails the plan job for it.
+export function outputs(result: ActionResult): string {
   const lines = result.plan.checks
-    .filter(
-      (c) => OUTPUT_NAME.test(c.name) && c.name !== "final" && c.name !== "plan"
-    )
-    .map((c) => `${c.name}=${c.run}\n`)
-  const final = result.final && adoptedRuns(result).length === 0
-  return `${lines.join("")}plan=${planJson(result, job)}\nfinal=${final}\n`
+    .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "plan")
+    .map((c) => `${c.name}=${c.run ? "true" : ""}\n`)
+  return `${lines.join("")}plan=${JSON.stringify(planOutput(result))}\n`
+}
+
+// The keys of the plan job's `outputs:` in the workflow file of this run,
+// from the checkout; undefined when they can't be read (such as a plan job
+// in a called workflow).
+function planJobOutputs({ env, cwd }: Run): string[] | undefined {
+  const path = workflowPath(env)
+  if (path === undefined) return undefined
+  try {
+    const text = readFileSync(join(cwd, path), "utf8")
+    return jobOutputs(text, env.GITHUB_JOB ?? "")
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Why a check could never run, each an error that fails the plan job, so
+ * the gate (which needs it) turns red: an empty output skips a job, so a
+ * check without its output line would be skipped for good. warning: the
+ * workflow could not be read to compare its outputs.
+ */
+export function unreachable(
+  run: Run,
+  result: ActionResult
+): { errors: string[]; warning?: string } {
+  const names = result.plan.checks.map((c) => c.name)
+  if (names.length === 0) {
+    return { errors: [`No check to plan (${result.why}), so none would run.`] }
+  }
+  const bad = names.filter((n) => !OUTPUT_NAME.test(n) || n === "plan")
+  if (bad.length > 0) {
+    return {
+      errors: bad.map(
+        (n) =>
+          `Check "${n}" can't be an output: use letters, digits, _ and -, and not "plan".`
+      ),
+    }
+  }
+  const have = planJobOutputs(run)
+  if (have === undefined) {
+    return {
+      errors: [],
+      warning:
+        "Skipwise could not read the plan job's outputs from the workflow file, so it did not check that every check has one.",
+    }
+  }
+  const id = run.env.GITHUB_ACTION ?? ""
+  const step = id === "" || id.startsWith("__") ? "skipwise" : id
+  return {
+    errors: ["plan", ...names]
+      .filter((n) => !have.includes(n))
+      .map(
+        (n) =>
+          `The plan job has no output "${n}": add \`${n}: \${{ steps.${step}.outputs.${n} }}\` under its outputs.`
+      ),
+  }
 }
 
 async function main(): Promise<void> {
   const env = process.env
-  if (env.INPUT_REPORT === "true") {
-    console.log(await report(env))
-    return
-  }
   const run = readRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
   const earlier = await findPassed(run)
   const result = decideRun(run, earlier?.passed)
   const text = summary(result)
-  const job = env.GITHUB_JOB
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result, job))
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
   const ignored = ignoredText(result)
@@ -205,10 +253,14 @@ async function main(): Promise<void> {
   if (tested !== undefined) console.log(tested)
   const [cancelled, live] = await Promise.all([
     cancelRuns(env, earlier?.open ?? [], adoptedRuns(result)),
-    sendPlan(env, planJson(result, job)),
+    sendPlan(env, planOutput(result)),
   ])
   for (const line of cancelled) console.log(line)
   if (live !== undefined) console.log(live)
+  const { errors, warning } = unreachable(run, result)
+  if (warning !== undefined) console.log(`::warning::${warning}`)
+  for (const error of errors) console.log(`::error::${error}`)
+  if (errors.length > 0) process.exitCode = 1
 }
 
 if (process.argv[1] === import.meta.filename) {
@@ -216,7 +268,8 @@ if (process.argv[1] === import.meta.filename) {
     await main()
   } catch (error) {
     console.log(
-      `::warning::Skipwise failed, so every check runs: ${errorText(error)}`
+      `::error::Skipwise failed, so no check runs and the gate stays red: ${errorText(error)}`
     )
+    process.exitCode = 1
   }
 }

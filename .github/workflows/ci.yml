@@ -33,14 +33,14 @@ jobs:
           exit 1
 
   # Skipwise from this repo (uses: ./), set up the way the README describes:
-  # one output per check in .skipwise.json, "true" (run) or "false" (skip),
-  # and "final", "true" when every check runs.
+  # one output per check in .skipwise.json, "true" (run) or empty (skip),
+  # and "plan", the decisions for the gate.
   plan:
     if: github.event_name != 'schedule' && github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      final: ${{ steps.skipwise.outputs.final }}
+      plan: ${{ steps.skipwise.outputs.plan }}
       deps: ${{ steps.skipwise.outputs.deps }}
       typecheck: ${{ steps.skipwise.outputs.typecheck }}
       lint: ${{ steps.skipwise.outputs.lint }}
@@ -56,7 +56,7 @@ jobs:
   # version in package-lock.json is checked before it is installed.
   deps:
     needs: plan
-    if: needs.plan.outputs.deps != 'false'
+    if: needs.plan.outputs.deps
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -81,7 +81,7 @@ jobs:
   # failed, it skips and the gate turns red.
   typecheck:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.typecheck != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.typecheck }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -94,7 +94,7 @@ jobs:
 
   lint:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.lint != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.lint }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -107,7 +107,7 @@ jobs:
 
   knip:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.knip != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.knip }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -120,7 +120,7 @@ jobs:
 
   format:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.format != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.format }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -135,7 +135,7 @@ jobs:
   # builds with.
   test:
     needs: [plan, deps]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.test != 'false' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.deps.result != 'failure' && needs.plan.outputs.test }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -149,23 +149,20 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
 
-  # The gate: red if any job that ran failed or was cancelled (the Dependabot
-  # guard included), or if the run was quick; green otherwise.
+  # The gate step from this repo (uses: ./gate): red if any job it needs
+  # failed or was cancelled (the Dependabot guard included), if the run was
+  # quick, or if plan did not run; green otherwise.
   gate:
     needs: [dependabot, plan, deps, typecheck, lint, knip, format, test]
     if: ${{ always() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: { actions: read, contents: read }
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
-      # Green only after a full run: a quick run, or no answer from Skipwise,
-      # keeps the gate red.
-      - if: ${{ needs.plan.outputs.final != 'true' }}
-        run: |
-          echo "::error::No full run yet: push once without a Skipwise-Run line (or Skipwise gave no answer) before merge."
-          exit 1
-      - run: echo "Every check ran and passed."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./gate
+        with:
+          needs: ${{ toJSON(needs) }}
 
   advisories:
     name: Weekly advisory sweep

@@ -4,6 +4,8 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { isRecord } from "./config.ts"
 import { startFull } from "./full.ts"
 import { type Env, errorText } from "./github.ts"
+import { type PlanOutput, readPlan } from "./plan-output.ts"
+import { report } from "./report.ts"
 import { result, runJobs } from "./reuse.ts"
 
 const POLL_MS = 30_000
@@ -13,31 +15,33 @@ const MAX_MISSES = 3
 // A check this run took from an older run where it was still running.
 type Adopted = { name: string; run: number }
 
-// full: a quick run whose Skipwise-Run line had "+full".
-type GatePlan = { final: boolean; full: boolean; adopted: Adopted[] }
+// What the gate job's `needs` say: the jobs that failed or were cancelled,
+// and the plan from the one whose `plan` output is a Skipwise plan.
+export type Needs = { bad: string[]; plan: PlanOutput | undefined }
 
 // One line for the log and the job summary; error lines turn the gate red.
 type Say = (text: string, error?: boolean) => void
 
-function readPlan(text: string): GatePlan | undefined {
+// The needs input, `${{ toJSON(needs) }}`; undefined when it is not that.
+export function readNeeds(text: string): Needs | undefined {
+  let needs: unknown
   try {
-    const plan: unknown = JSON.parse(text)
-    if (!isRecord(plan) || !Array.isArray(plan.checks)) return undefined
-    const adopted: Adopted[] = []
-    for (const c of plan.checks) {
-      if (!isRecord(c) || typeof c.name !== "string") return undefined
-      if (c.adopt === undefined) continue
-      if (!Number.isSafeInteger(c.adopt)) return undefined
-      adopted.push({ name: c.name, run: Number(c.adopt) })
-    }
-    return {
-      final: plan.stage === "final",
-      full: plan.stage !== "final" && plan.full === true,
-      adopted,
-    }
+    needs = JSON.parse(text)
   } catch {
     return undefined
   }
+  if (!isRecord(needs)) return undefined
+  const bad: string[] = []
+  let plan: PlanOutput | undefined
+  for (const [id, need] of Object.entries(needs)) {
+    if (!isRecord(need)) return undefined
+    if (need.result === "failure" || need.result === "cancelled") bad.push(id)
+    const output = isRecord(need.outputs) ? need.outputs.plan : undefined
+    if (plan === undefined && typeof output === "string") {
+      plan = readPlan(output)
+    }
+  }
+  return { bad, plan }
 }
 
 // Waits until every adopted check finished in its older run, polling the
@@ -150,25 +154,27 @@ async function readJobs(
   return { jobs, before }
 }
 
-// Red with the failed step's name when a finished job of this run failed or
-// was cancelled. On a re-run, a job that failed on the attempt before too
-// "failed twice", and one that passes now is named, so a flaky check is not
-// hidden. A read error says nothing: the workflow's own failure check keeps
-// the gate red.
-async function runFailed(env: Env, say: Say): Promise<boolean> {
-  let read: Awaited<ReturnType<typeof readJobs>>
-  try {
-    read = await readJobs(env)
-  } catch {
+// Whether a job the gate needs failed or was cancelled (bad: their ids),
+// named by the failed step when the jobs API can tell it. On a re-run, a job
+// that failed on the attempt before too "failed twice", and one that passes
+// now is named, so a flaky check is not hidden. The verdict comes from needs
+// alone, so a read error only leaves the names out.
+async function runFailed(env: Env, bad: string[], say: Say): Promise<boolean> {
+  if (bad.length === 0 && Number(env.GITHUB_RUN_ATTEMPT ?? 1) <= 1) {
     return false
   }
-  const done = read.jobs.filter((j) => j.status === "completed")
+  const { jobs, before } = await readJobs(env).catch(() => ({
+    jobs: [],
+    before: new Map<string, string>(),
+  }))
   let named = false
-  for (const job of done) {
+  for (const job of jobs.filter((j) => j.status === "completed")) {
     const name = String(job.name)
-    const earlier = read.before.get(name)
+    const earlier = before.get(name)
     const step = failedStep(job)
-    if (step !== undefined) {
+    const failed =
+      job.conclusion === "failure" || job.conclusion === "cancelled"
+    if (step !== undefined && failed && bad.length > 0) {
       const twice = earlier === undefined ? "" : " twice"
       say(`${name} failed${twice} at step ${step}`, true)
       named = true
@@ -178,40 +184,49 @@ async function runFailed(env: Env, say: Say): Promise<boolean> {
       )
     }
   }
-  if (named) return true
-  const bad = done.some(
-    (j) => j.conclusion === "failure" || j.conclusion === "cancelled"
-  )
-  if (bad) say("A check failed or was cancelled.", true)
-  return bad
+  if (bad.length === 0) return false
+  if (!named) say(`${bad.join(", ")} failed or was cancelled.`, true)
+  return true
 }
 
 // The gate's verdict for this run. true (green) only on a full run where no
-// job failed and whose adopted checks all passed in their older runs.
+// job it needs failed and whose adopted checks all passed in their older
+// runs.
 export async function gate(
   env: Env,
+  needs: Needs | undefined,
   say: Say,
   pollMs = POLL_MS
 ): Promise<boolean> {
-  if (await runFailed(env, say)) return false
-  const plan = readPlan(env.INPUT_PLAN ?? "")
-  if (plan === undefined) {
-    say("No answer from Skipwise, so this is not a full run.", true)
+  if (needs === undefined) {
+    say("The gate step needs the input `needs: ${{ toJSON(needs) }}`.", true)
     return false
   }
-  if (!(await waitAdopted(env, plan.adopted, say, pollMs))) return false
+  if (await runFailed(env, needs.bad, say)) return false
+  const { plan } = needs
+  if (plan === undefined) {
+    say(
+      "No answer from Skipwise, so this is not a full run. The gate job needs the plan job, and the plan job its `plan` output.",
+      true
+    )
+    return false
+  }
+  const adopted = plan.checks.flatMap(({ name, adopt }) =>
+    adopt === undefined ? [] : [{ name, run: adopt }]
+  )
+  if (!(await waitAdopted(env, adopted, say, pollMs))) return false
   if (plan.full) {
     await startFull(env, say)
     return false
   }
-  if (!plan.final) {
+  if (plan.stage !== "final") {
     say(
       "No full run yet: push once without a Skipwise-Run line before merge.",
       true
     )
     return false
   }
-  const taken = plan.adopted.length
+  const taken = adopted.length
   say(
     taken === 0
       ? "Every check ran and passed."
@@ -224,11 +239,14 @@ async function main(): Promise<void> {
   const env = process.env
   const summary = env.GITHUB_STEP_SUMMARY
   if (summary) appendFileSync(summary, "### Skipwise gate\n\n")
-  const green = await gate(env, (text, error = false) => {
+  const needs = readNeeds(env.INPUT_NEEDS ?? "")
+  const green = await gate(env, needs, (text, error = false) => {
     console.log(error ? `::error::${text}` : text)
     if (summary) appendFileSync(summary, `${text}\n\n`)
   })
   if (!green) process.exitCode = 1
+  // After the verdict, so the report has every job's time, and red runs too.
+  if (needs?.plan !== undefined) console.log(await report(env, needs.plan))
 }
 
 if (process.argv[1] === import.meta.filename) {

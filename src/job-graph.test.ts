@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { parseJobGraph } from "./job-graph.ts"
+import { jobOutputs, parseJobGraph } from "./job-graph.ts"
 
 test("simple needs", () => {
   const text = `name: CI
@@ -128,4 +128,22 @@ test("past the dashboard's limits it throws", () => {
   assert.throws(() =>
     parseJobGraph(`${jobs(51)}  gate:\n    needs: [${many.join(", ")}]\n`)
   )
+})
+
+test("a job's outputs are the keys of its outputs block", () => {
+  const text = `jobs:
+  plan:
+    outputs:
+      plan: \${{ steps.s.outputs.plan }}
+      # a comment
+      build: >-
+        \${{ steps.s.outputs.build }}
+    steps:
+      - id: s
+  gate:
+    needs: plan
+`
+  assert.deepEqual(jobOutputs(text, "plan"), ["plan", "build"])
+  assert.deepEqual(jobOutputs(text, "gate"), [])
+  assert.equal(jobOutputs(text, "nope"), undefined)
 })

@@ -4,8 +4,7 @@ import { isRecord, OUTPUT_NAME } from "./config.ts"
 import { apiJobs, type ApiJob, checkJob } from "./check-jobs.ts"
 import { type Env, errorText, githubRequest } from "./github.ts"
 import { MAX_JOBS, MAX_NAME, readJobGraph } from "./job-graph.ts"
-
-type Check = { name: string; decision: string; reason: string }
+import { type PlanOutput } from "./plan-output.ts"
 
 const AUDIENCE = "skipwise.dev"
 const TIMEOUT_MS = 10_000
@@ -60,50 +59,27 @@ function safeReason(reason: string, names: Set<string>): string {
   return "other"
 }
 
-function isCheck(value: unknown): value is Check {
-  return (
-    isRecord(value) &&
-    typeof value.name === "string" &&
-    (value.decision === "run" || value.decision === "skip") &&
-    typeof value.reason === "string"
-  )
-}
-
-// A name GitHub can take as an output, up to the dashboard's length. A check
-// with any other name gets no output, so its job always runs.
+// A name GitHub can take as an output (any other fails the plan job), up to
+// the dashboard's length.
 const sendable = (name: string) =>
   OUTPUT_NAME.test(name) && name.length <= MAX_NAME
 
-export function readPlan(text: string): {
+// Only these fields leave the runner, whatever else the plan holds.
+export function safePlan(plan: PlanOutput): {
   stage: string
-  job?: string
   hint: string[]
-  checks: Check[]
+  checks: { name: string; decision: string; reason: string }[]
 } {
-  const plan: unknown = JSON.parse(text)
-  if (
-    !isRecord(plan) ||
-    (plan.stage !== "quick" && plan.stage !== "final") ||
-    !Array.isArray(plan.hint) ||
-    !plan.hint.every((h) => typeof h === "string") ||
-    !Array.isArray(plan.checks) ||
-    !plan.checks.every(isCheck)
-  ) {
-    throw new Error("the plan input is not a Skipwise plan")
-  }
   const kept = plan.checks.filter((c) => sendable(c.name))
   const names = new Set(kept.map((c) => c.name))
-  // Only these fields are sent, whatever else the input holds. The hint is
-  // commit-message text, so only the check names in it are kept.
   const checks = kept.map(({ name, decision, reason }) => ({
     name,
     decision,
     reason: safeReason(reason, names),
   }))
+  // The hint is commit-message text, so only the check names in it are kept.
   const hint = [...new Set(plan.hint.filter((h) => names.has(h)))]
-  const job =
-    typeof plan.job === "string" && sendable(plan.job) ? plan.job : undefined
-  return { stage: plan.stage, job, hint, checks }
+  return { stage: plan.stage, hint, checks }
 }
 
 // Paged up to the job graph's limit.
@@ -185,19 +161,19 @@ export function endpointOf(env: Env): string {
   throw new Error(`the endpoint must be https://${AUDIENCE} or a subdomain`)
 }
 
-async function send(env: Env): Promise<string> {
+async function send(env: Env, output: PlanOutput): Promise<string> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const endpoint = endpointOf(env)
-  const plan = readPlan(env.INPUT_PLAN ?? "")
+  const plan = safePlan(output)
   // Job times are optional: a token that may not read jobs sends none.
-  const [jobs, token, { graph, byOutput }] = await Promise.all([
+  const [jobs, token, graph] = await Promise.all([
     readJobs(env, signal).catch(() => undefined),
     oidcToken(env, signal),
-    readJobGraph(env, signal, plan.job),
+    readJobGraph(env, signal),
   ])
   const checks = plan.checks.map((c) => ({
     ...c,
-    job: jobs && checkJob(c.name, c.decision === "run", jobs, byOutput),
+    job: jobs && checkJob(c.name, jobs),
   }))
   const body = {
     version: 1,
@@ -223,10 +199,21 @@ async function send(env: Env): Promise<string> {
   return `Skipwise: run reported to ${endpoint}`
 }
 
-// Report mode never fails or holds up the job: any error is a warning.
-export async function report(env: Env): Promise<string> {
+export function hasOidc(env: Env): boolean {
+  return Boolean(
+    env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
+  )
+}
+
+// The gate's report to the dashboard, only when the job may ask for an OIDC
+// token; without one (Dependabot, a fork, no `id-token: write`) one plain
+// line. Never fails or holds up the gate: any error is a warning.
+export async function report(env: Env, plan: PlanOutput): Promise<string> {
+  if (!hasOidc(env)) {
+    return "Skipwise: not reported to the dashboard (no OIDC token: a Dependabot or fork run, or no `id-token: write`)."
+  }
   try {
-    return await send(env)
+    return await send(env, plan)
   } catch (error) {
     return `::warning::Skipwise could not report this run: ${errorText(error)}`
   }

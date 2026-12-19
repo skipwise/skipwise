@@ -2,6 +2,7 @@
   "checks": {
     "build": { "paths": ["src/**", "package*.json"] },
     "test": { "paths": ["src/**", "test/**"], "needs": ["build"] },
-    "style": { "paths": ["**/*.ts", "**/*.md"] }
+    "lint": { "paths": ["**/*.ts"] },
+    "format": { "paths": ["**/*.ts", "**/*.md"] }
   }
 }

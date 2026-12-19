@@ -1,4 +1,5 @@
 # Copy to .github/workflows/ci.yml and put .skipwise.json in the repo root.
+# Permissions each job needs: see "Permissions" in the README.
 name: CI
 
 on:
@@ -8,82 +9,57 @@ on:
   merge_group:
 
 jobs:
-  # 1. Skipwise decides: one output per check, "true" (run) or "false" (skip),
-  #    and "final", "true" when every check runs (or, with skipOnFinal, a pull
-  #    request skipped only by paths).
-  # No workflow-level `concurrency: cancel-in-progress`: with
-  # "reusePassed": true the plan cancels older runs of the pull request
-  # itself, and keeps the ones still running a check this push needs.
+  # Skipwise decides: one output per check, "true" to run, empty to skip.
   plan:
     runs-on: ubuntu-latest
-    # actions and pull-requests only matter with "reusePassed": true
-    # (actions: write to cancel older runs).
-    permissions: { contents: read, actions: write, pull-requests: read }
     outputs:
-      final: ${{ steps.skipwise.outputs.final }}
       plan: ${{ steps.skipwise.outputs.plan }}
       build: ${{ steps.skipwise.outputs.build }}
       test: ${{ steps.skipwise.outputs.test }}
-      style: ${{ steps.skipwise.outputs.style }}
+      lint: ${{ steps.skipwise.outputs.lint }}
+      format: ${{ steps.skipwise.outputs.format }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: skipwise
         uses: skipwise/skipwise@v1
 
-  # 2. Each check job runs unless Skipwise said "false". If Skipwise could not
-  #    answer, the output is empty and the job runs.
   build:
     needs: plan
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.build != 'false' }}
+    if: needs.plan.outputs.build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "your build here"
 
   test:
-    needs: [plan, build]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.test != 'false' }}
+    needs: plan
+    if: needs.plan.outputs.test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "your tests here"
-      # Optional, quick runs only (full runs too with "stopOnFinal"): when
-      # this job fails, cancel the rest of the run. Needs
-      # `permissions: { actions: write, contents: read }` on this job. See
-      # "Stop early" in the README.
-      # - if: ${{ failure() }}
-      #   uses: skipwise/skipwise/stop@v1
 
+  # Several checks in one job: each is a step named like its check.
   style:
     needs: plan
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.style != 'false' }}
+    if: needs.plan.outputs.lint || needs.plan.outputs.format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: echo "your linter here"
+      - name: lint
+        if: needs.plan.outputs.lint
+        run: echo "your linter here"
+      - name: format
+        if: needs.plan.outputs.format
+        run: echo "your format check here"
 
-  # 3. The gate: red if any job that ran failed or was cancelled, or if the
-  #    run was quick; green otherwise. Make this the one required check if
-  #    your plan allows it.
+  # Red if a job it needs failed or the run was quick; green otherwise.
+  # Make it the one required check.
   gate:
     needs: [plan, build, test, style]
     if: always()
-    # It may wait for a check still running in an older run, so it can run
-    # on a small or separate runner label to keep heavy jobs' slots free
-    # (ubuntu-slim stops jobs at 15 minutes). The timeout must cover your
-    # longest check.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    # actions: write starts the full run after a passed "+full" quick run
-    # (with examples/skipwise-after.yml); read is enough without it.
-    permissions: { actions: write }
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
-      # Green only after a full run whose checks all passed: a quick run, or
-      # no answer from Skipwise, keeps the gate red. It runs after a failure
-      # too, to name the failed step ("test failed at step Run npm test").
-      - if: always()
-        uses: skipwise/skipwise/gate@v1
+      - uses: skipwise/skipwise/gate@v1
         with:
-          plan: ${{ needs.plan.outputs.plan }}
+          needs: ${{ toJSON(needs) }}

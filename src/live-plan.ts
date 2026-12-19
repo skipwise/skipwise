@@ -1,5 +1,6 @@
 import { type Env, errorText } from "./github.ts"
-import { call, endpointOf, oidcToken, readPlan } from "./report.ts"
+import { type PlanOutput } from "./plan-output.ts"
+import { call, endpointOf, hasOidc, oidcToken, safePlan } from "./report.ts"
 
 const TIMEOUT_MS = 5000
 
@@ -14,14 +15,13 @@ const TIMEOUT_MS = 5000
  */
 export async function sendPlan(
   env: Env,
-  planJson: string
+  plan: PlanOutput
 ): Promise<string | undefined> {
-  if (!env.ACTIONS_ID_TOKEN_REQUEST_URL || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-    return undefined
+  if (!hasOidc(env)) return undefined
   try {
     const signal = AbortSignal.timeout(TIMEOUT_MS)
     const endpoint = endpointOf(env)
-    const { stage, checks } = readPlan(planJson)
+    const { stage, checks } = safePlan(plan)
     const token = await oidcToken(env, signal)
     await call("the Skipwise endpoint", `${endpoint}/api/v1/plans`, {
       method: "POST",

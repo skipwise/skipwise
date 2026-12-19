@@ -31,6 +31,10 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+export function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : []
+}
+
 function isNameList(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
@@ -39,7 +43,6 @@ function isNameList(value: unknown): value is string[] {
 }
 
 function parseCheck(name: string, raw: unknown): Check | string {
-  if (name === "final") return `check name "final" is reserved for the gate`
   if (!isRecord(raw)) return `check "${name}" is not an object`
   const extra = Object.keys(raw).find((key) => !CHECK_KEYS.has(key))
   if (extra !== undefined) return `check "${name}" has unknown key "${extra}"`

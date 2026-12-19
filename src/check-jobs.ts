@@ -1,7 +1,6 @@
-import { isRecord } from "./config.ts"
+import { isRecord, records } from "./config.ts"
 
-/** One job of the run as the GitHub jobs API lists it. */
-export type ApiJob = {
+type Timed = {
   name: string
   conclusion: unknown
   createdAt: unknown
@@ -9,13 +8,16 @@ export type ApiJob = {
   completedAt: unknown
 }
 
+/** One job of the run as the GitHub jobs API lists it, with its steps. */
+export type ApiJob = Timed & { steps: Timed[] }
+
 /**
  * A check's job as reported: its own job; its matrix jobs merged, with
- * `count` of them and runnerMs their summed run time; or the one job that
- * runs it as a step, named in `in` (its time is an upper bound for the step;
- * a skipped step gets only the name).
+ * `count` of them and runnerMs their summed run time; or the step named like
+ * the check, with the job that ran it in `in` (merged the same way across a
+ * matrix).
  */
-export type CheckJob = Omit<ApiJob, "name"> & {
+export type CheckJob = Omit<Timed, "name"> & {
   runnerMs?: number
   count?: number
   in?: string
@@ -32,17 +34,27 @@ const RESULTS = [
   "skipped",
 ]
 
+// A step has no created time; it is queued once its job starts.
+function timed(item: Record<string, unknown>, name: string): Timed {
+  return {
+    name,
+    conclusion: item.conclusion,
+    createdAt: item.created_at ?? item.started_at,
+    startedAt: item.started_at,
+    completedAt: item.completed_at,
+  }
+}
+
 export function apiJobs(body: unknown): ApiJob[] {
-  const list = isRecord(body) && Array.isArray(body.jobs) ? body.jobs : []
-  return list.filter(isRecord).flatMap((job) =>
+  const jobs = records(isRecord(body) ? body.jobs : [])
+  return jobs.flatMap((job) =>
     typeof job.name === "string"
       ? [
           {
-            name: job.name,
-            conclusion: job.conclusion,
-            createdAt: job.created_at,
-            startedAt: job.started_at,
-            completedAt: job.completed_at,
+            ...timed(job, job.name),
+            steps: records(job.steps).flatMap((s) =>
+              typeof s.name === "string" ? [timed(s, s.name)] : []
+            ),
           },
         ]
       : []
@@ -57,11 +69,11 @@ function pick(values: unknown[], latest: boolean): unknown {
   return values.reduce((a, b) => (at(b) > at(a) === latest ? b : a))
 }
 
-function merge(jobs: ApiJob[]): CheckJob {
+function merge(jobs: Timed[]): CheckJob {
   const [first] = jobs
   if (first !== undefined && jobs.length === 1) {
-    const { name: _, ...job } = first
-    return job
+    const { conclusion, createdAt, startedAt, completedAt } = first
+    return { conclusion, createdAt, startedAt, completedAt }
   }
   const results = jobs.map((j) => j.conclusion)
   const times = (key: "createdAt" | "startedAt" | "completedAt") =>
@@ -80,34 +92,35 @@ function merge(jobs: ApiJob[]): CheckJob {
   return merged
 }
 
-// The job named `name`, else its matrix jobs, `name (a, b)`.
-function jobsNamed(name: string, jobs: ApiJob[]): ApiJob[] {
-  const own = jobs.filter((j) => j.name === name)
-  if (own.length > 0) return own.slice(0, 1)
-  return jobs.filter(
-    (j) => j.name.startsWith(`${name} (`) && j.name.endsWith(")")
-  )
+// "test (24)" -> "test": GitHub names a matrix job's legs "<job> (a, b)".
+const baseName = (job: string) => job.replace(/ \(.*\)$/, "")
+
+/**
+ * What ran a check in this run: the job named like it or its matrix jobs;
+ * else the steps named like it (a check run as a step of a shared job), with
+ * `in` the names of the jobs holding them.
+ */
+export function checkRuns(
+  check: string,
+  jobs: ApiJob[]
+): { runs: Timed[]; in?: string[] } {
+  const own = jobs.filter((j) => j.name === check || baseName(j.name) === check)
+  if (own.length > 0) return { runs: own }
+  const holders = jobs.filter((j) => j.steps.some((s) => s.name === check))
+  return {
+    runs: holders.flatMap((j) => j.steps.filter((s) => s.name === check)),
+    in: [...new Set(holders.map((j) => baseName(j.name)))],
+  }
 }
 
-/** The job a check ran (or, skipped, would run) in, or undefined when none can be told. */
-export function checkJob(
-  check: string,
-  ran: boolean,
-  jobs: ApiJob[],
-  byOutput: Map<string, string[]> | undefined
-): CheckJob | undefined {
-  const own = jobsNamed(check, jobs)
-  if (own.length > 0) return merge(own)
-  const owners = byOutput?.get(check) ?? []
+/**
+ * The job a check ran in, or the step named like it, or undefined when none
+ * can be told: steps named like it in two different jobs, or a job that was
+ * skipped before its steps were listed.
+ */
+export function checkJob(check: string, jobs: ApiJob[]): CheckJob | undefined {
+  const { runs, in: owners = [] } = checkRuns(check, jobs)
+  if (runs.length === 0 || owners.length > 1) return undefined
   const [owner] = owners
-  if (owner === undefined || owners.length > 1) return undefined
-  const none = {
-    conclusion: null,
-    createdAt: null,
-    startedAt: null,
-    completedAt: null,
-  }
-  if (!ran) return { ...none, in: owner }
-  const shared = jobsNamed(owner, jobs)
-  return shared.length > 0 ? { ...merge(shared), in: owner } : undefined
+  return owner === undefined ? merge(runs) : { ...merge(runs), in: owner }
 }
