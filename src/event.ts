@@ -1,13 +1,15 @@
 import { isRecord } from "./config.ts"
 
 // Commits to fetch and compare: base..head is the change, and the head
-// commit's message carries the agent's hint.
+// commit's message carries the agent's hint. configFrom: where the config
+// that allows the hint's vars is read, a commit or a branch to fetch.
 export type Range = {
   fetch: string[]
   depth: number
   base: string
   head: string
   hintCommit: string
+  configFrom: string
 }
 
 export type Stage =
@@ -43,6 +45,7 @@ function pullRequest(event: Record<string, unknown>, merge: string): Stage {
       base: `${commit}^1`,
       head: commit,
       hintCommit: head,
+      configFrom: `${commit}^1`,
     },
   }
 }
@@ -73,6 +76,7 @@ function push(event: Record<string, unknown>): Stage {
       base: before,
       head: after,
       hintCommit: after,
+      configFrom: `refs/heads/${String(repo.default_branch)}`,
     },
   }
 }
@@ -98,15 +102,24 @@ const FULL = "+full"
 
 // A quick stage stays quick only when the head commit message (from changes,
 // undefined when nothing was read) has a Skipwise-Run line; hint is that list
-// without "+full", and full says whether it had "+full". attempt is the run's
-// GITHUB_RUN_ATTEMPT: a re-run of a "+full" quick run is the full run.
+// without "+full" and key=value words, full says whether it had "+full", and
+// vars holds the key=value words. attempt is the run's GITHUB_RUN_ATTEMPT: a
+// re-run of a "+full" quick run is the full run, and keeps the line's vars
+// (same commit).
 export function hintStage<T extends { message: string }>(
   stage: Stage,
   changes: T | undefined,
   attempt = 1
 ):
-  | { final: true; why: string }
-  | { final: false; why: string; hint: string[]; full: boolean; changes: T } {
+  | { final: true; why: string; vars?: string[] }
+  | {
+      final: false
+      why: string
+      hint: string[]
+      full: boolean
+      vars: string[]
+      changes: T
+    } {
   if (stage.stage === "final" || changes === undefined) {
     return { final: true, why: stage.why }
   }
@@ -115,17 +128,20 @@ export function hintStage<T extends { message: string }>(
     return { final: true, why: "no Skipwise-Run line in the head commit" }
   }
   const full = line.includes(FULL)
+  const vars = line.filter((w) => w.includes("="))
   if (full && attempt > 1) {
     return {
       final: true,
       why: `full run asked with ${FULL} (attempt ${attempt})`,
+      vars,
     }
   }
   return {
     final: false,
     why: `${stage.why} with a Skipwise-Run line`,
-    hint: line.filter((n) => n !== FULL),
+    hint: line.filter((w) => w !== FULL && !w.includes("=")),
     full,
+    vars,
     changes,
   }
 }

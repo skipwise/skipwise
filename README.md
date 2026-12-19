@@ -23,7 +23,8 @@ Status: early (v1).
 3. **Add a `gate` job** with `needs:` on every job, `if: always()` and one
    step, `skipwise/skipwise/gate@v1` with `needs: ${{ toJSON(needs) }}`. It
    turns red if any job it needs failed or was cancelled (naming the failed
-   step), or if the run was quick; green otherwise. It works the same on
+   step), if a check the plan ran was skipped or has no result, or if the
+   run was quick; green otherwise. It works the same on
    Dependabot and fork runs, so it needs no `if:` of its own. Make it the
    one required check if your GitHub plan allows it.
 
@@ -59,7 +60,8 @@ setting `permissions:` on a job replaces the defaults, so list
 | `skipwise-after` | `actions: write`, `contents: read`, `pull-requests: read` (in the example)                                                                                                                                                                            |
 
 Without `actions: read` the gate still decides from `needs`; it only can't
-name the failed step.
+name the failed step, or confirm that a check without a job of its own (a
+step) ran, which is a warning instead.
 
 ## Tell your agents
 
@@ -81,6 +83,10 @@ Paste this into your `CLAUDE.md`, `AGENTS.md` or Cursor rules (also in
 
   Skipwise-Run: test,lint
   ```
+
+- To pick a setting the repo allows under `vars` in `.skipwise.json`, add
+  `key=value` to the line (`Skipwise-Run: test runner=big`); a key or value
+  it doesn't allow is ignored with a warning.
 
 - When your last commit should be the final one, add `+full` to its line
   (`Skipwise-Run: test,lint +full`): if that quick run passes, Skipwise
@@ -284,6 +290,47 @@ style:
 - The job still starts and installs whenever one of its steps runs, so a
   check that should save the most time is best as its own job.
 
+### Choose a runner (or any setting) from the hint
+
+Declare the settings an agent may pick under `vars`, each with a default
+and the other values it allows:
+
+```json
+{
+  "checks": { "test": { "paths": ["src/**"] } },
+  "vars": {
+    "runner": { "default": "ubuntu-latest", "allow": ["big", "gpu"] }
+  }
+}
+```
+
+Each var is an output of the plan job: list it under the job's `outputs:`
+like a check (`runner: ${{ steps.skipwise.outputs.runner }}`) and use it
+anywhere an expression goes:
+
+```yaml
+test:
+  needs: plan
+  if: needs.plan.outputs.test
+  runs-on: ${{ needs.plan.outputs.runner }}
+```
+
+An agent picks a value with a `key=value` word on its line:
+`Skipwise-Run: test runner=big`. It works for any setting (`shards=4`,
+`browser=firefox`), not only runners.
+
+- **Only declared keys, only allowed values.** The allow list is read from
+  `.skipwise.json` on the base side: the pull request's base branch, or the
+  default branch for a push. So a pull request cannot widen its own list.
+  Any other word, or a value not allowed, is ignored with a warning naming
+  it, and the var keeps its default.
+- **Without a word, the default.** A final run uses the defaults, except the
+  [`+full`](#full-run-on-request-optional) re-run, which keeps the line's
+  vars (same commit).
+- Var names follow the check name rule and can't be a check name; values
+  have no spaces, commas or `=`. A declared var with no output line fails the
+  plan job, like a check.
+
 ## The action
 
 `action.yml` runs inside your CI on the runner's own Node 24, with no build
@@ -303,8 +350,9 @@ step and no token (except to reuse earlier passes).
    name: it asks for the [full run on request](#full-run-on-request-optional). A name that is not a
    check is ignored, with a warning in the job summary and the log; when no
    known name is left, the line acts like an empty `Skipwise-Run:` line
-   (skip by paths only).
-4. **Answer.** One output per check (`true` to run, empty to skip), `plan` (the
+   (skip by paths only). `key=value` words pick [vars](#choose-a-runner-or-any-setting-from-the-hint).
+4. **Answer.** One output per check (`true` to run, empty to skip), one per
+   var (its value), `plan` (the
    decisions as one line of JSON, for the gate), and a table in the job
    summary with every check, run or skip, and the reason. The gate stays
    red after a quick run, so it turns green only after a final run that
@@ -569,6 +617,9 @@ runs, it says why.
 4. **The hint can only narrow a quick run**, among checks whose files changed.
    It never turns off an `always` check and does nothing in `final`.
 5. **Every skip has a written reason.**
+6. **A planned check must have a result.** A check the plan ran whose job
+   or step skipped (its own `if:`, or a job it needs skipped), or that has
+   no job or step named like it, turns the gate red, naming it.
 
 A change that touches no check's files (for example only `README.md`) skips
 those checks in `quick`; the final stage still runs them all (or skips them
@@ -586,18 +637,18 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 
 ## Folders
 
-| Path             | What                                                                                                                                                                                                                |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `supersede.ts`, `plan-output.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`) |
-| `action.yml`     | The GitHub Action                                                                                                                                                                                                   |
-| `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                                      |
-| `gate/`          | The gate step and dashboard report (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                          |
-| `full/`          | The `+full` helper step (`full/action.yml`, runs `src/full.ts`)                                                                                                                                                     |
-| `retry/`         | The retry-once helper step (`retry/action.yml`, runs `src/retry.ts`)                                                                                                                                                |
-| `examples/`      | A ready-to-copy workflow, the helper workflow (`skipwise-after.yml`), `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                         |
-| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                                                  |
-| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                                                          |
-| `.skipwise.json` | This repo's own checks                                                                                                                                                                                              |
+| Path             | What                                                                                                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `supersede.ts`, `plan-output.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`, `vars.ts`) |
+| `action.yml`     | The GitHub Action                                                                                                                                                                                                              |
+| `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                                                 |
+| `gate/`          | The gate step and dashboard report (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                                     |
+| `full/`          | The `+full` helper step (`full/action.yml`, runs `src/full.ts`)                                                                                                                                                                |
+| `retry/`         | The retry-once helper step (`retry/action.yml`, runs `src/retry.ts`)                                                                                                                                                           |
+| `examples/`      | A ready-to-copy workflow, the helper workflow (`skipwise-after.yml`), `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                    |
+| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                                                             |
+| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                                                                     |
+| `.skipwise.json` | This repo's own checks                                                                                                                                                                                                         |
 
 ## License
 
