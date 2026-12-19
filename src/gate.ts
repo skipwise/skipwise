@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 import { isRecord } from "./config.ts"
 import { type Env, errorText } from "./github.ts"
-import { result, runJobs } from "./reuse.ts"
+import { attemptJobs, result, runJobs } from "./reuse.ts"
 
 const POLL_MS = 30_000
 const TIMEOUT_MS = 10_000
@@ -87,31 +87,93 @@ async function waitAdopted(
   return true
 }
 
-// "<job> failed at step <step>" for each job with a failed step. A job the
-// stop step cancelled after its step failed keeps that step's failure.
+// The name GitHub gives the gate step, unless the workflow renames it.
+const GATE_STEP = /^Run skipwise\/skipwise\/gate@/
+
+function steps(job: Record<string, unknown>): Record<string, unknown>[] {
+  return Array.isArray(job.steps) ? job.steps.filter(isRecord) : []
+}
+
+// The job's first failed step, undefined when none failed. A job the stop
+// step cancelled after its step failed keeps that step's failure.
+function failedStep(job: Record<string, unknown>): string | undefined {
+  const step = steps(job).find((s) => s.conclusion === "failure")
+  return step === undefined ? undefined : String(step.name)
+}
+
+// "<job> failed at step <step>" for each job with a failed step.
 export function failedSteps(jobs: Record<string, unknown>[]): string[] {
   return jobs.flatMap((job) => {
-    const steps = Array.isArray(job.steps) ? job.steps.filter(isRecord) : []
-    const step = steps.find((s) => s.conclusion === "failure")
+    const step = failedStep(job)
     return step === undefined
       ? []
-      : [`${String(job.name)} failed at step ${String(step.name)}`]
+      : [`${String(job.name)} failed at step ${step}`]
   })
 }
 
+// Whether a check really failed in this job: a failed step, or a job GitHub
+// failed itself (a lost runner, a timeout). Not a job someone cancelled by
+// hand, and not the gate job, which fails on every quick run.
+export function checkFailed(job: Record<string, unknown>): boolean {
+  if (steps(job).some((s) => GATE_STEP.test(String(s.name)))) return false
+  return (
+    failedStep(job) !== undefined ||
+    job.conclusion === "failure" ||
+    job.conclusion === "timed_out"
+  )
+}
+
+// The jobs of this run's latest attempt, and per job name the failed step of
+// the attempt before when this run is a re-run (empty when that can't be
+// read).
+async function readJobs(
+  env: Env
+): Promise<{ jobs: Record<string, unknown>[]; before: Map<string, string> }> {
+  const run = Number(env.GITHUB_RUN_ID)
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT ?? 1)
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const [jobs, earlier] = await Promise.all([
+    runJobs(env, run, signal),
+    attempt > 1
+      ? attemptJobs(env, run, attempt - 1, signal).catch(() => [])
+      : [],
+  ])
+  const before = new Map<string, string>()
+  for (const job of earlier) {
+    const step = failedStep(job)
+    if (step !== undefined) before.set(String(job.name), step)
+  }
+  return { jobs, before }
+}
+
 // Red with the failed step's name when a finished job of this run failed or
-// was cancelled. A read error says nothing: the workflow's own failure check
-// keeps the gate red.
+// was cancelled. On a re-run, a job that failed on the attempt before too
+// "failed twice", and one that passes now is named, so a flaky check is not
+// hidden. A read error says nothing: the workflow's own failure check keeps
+// the gate red.
 async function runFailed(env: Env, say: Say): Promise<boolean> {
-  let jobs: Record<string, unknown>[]
+  let read: Awaited<ReturnType<typeof readJobs>>
   try {
-    const run = Number(env.GITHUB_RUN_ID)
-    jobs = await runJobs(env, run, AbortSignal.timeout(TIMEOUT_MS))
+    read = await readJobs(env)
   } catch {
     return false
   }
+  const { jobs, before } = read
   const done = jobs.filter((j) => j.status === "completed")
-  const named = failedSteps(done)
+  for (const job of done) {
+    const step = before.get(String(job.name))
+    if (job.conclusion === "success" && step !== undefined) {
+      say(
+        `${String(job.name)} failed at step ${step} on the attempt before and passed on this one (attempt ${env.GITHUB_RUN_ATTEMPT}).`
+      )
+    }
+  }
+  const named = done.flatMap((job) => {
+    const step = failedStep(job)
+    if (step === undefined) return []
+    const twice = before.has(String(job.name)) ? " twice" : ""
+    return [`${String(job.name)} failed${twice} at step ${step}`]
+  })
   for (const line of named) say(line, true)
   if (named.length > 0) return true
   const bad = done.some(

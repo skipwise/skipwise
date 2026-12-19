@@ -6,13 +6,14 @@ import { gate } from "./gate.ts"
 import { cancelRuns } from "./supersede.ts"
 
 // A local server plays the GitHub API: this run's (10) jobs answer from own,
-// run 11's from jobs, each cancel with cancelStatus, and any request with
-// status when set.
+// its first attempt's from before, run 11's from jobs, each cancel with
+// cancelStatus, and any request with status when set.
 async function fakeGitHub(
   jobs: unknown[],
   status = 200,
   cancelStatus = 202,
-  own: unknown[] = []
+  own: unknown[] = [],
+  before: unknown[] = []
 ) {
   const seen: string[] = []
   const server = createServer((req, res) => {
@@ -21,6 +22,10 @@ async function fakeGitHub(
     res.statusCode = url.endsWith("/cancel") ? cancelStatus : status
     if (url.includes("/actions/runs/10/jobs")) {
       res.end(JSON.stringify({ jobs: own }))
+      return
+    }
+    if (url.includes("/actions/runs/10/attempts/1/jobs")) {
+      res.end(JSON.stringify({ jobs: before }))
       return
     }
     res.end(
@@ -107,6 +112,49 @@ test("a job of this run with a failed step names it, even when cancelled", async
   assert.equal(green, false)
   assert.deepEqual(said, [
     ['style failed at step Run echo "lint fails"; sleep 45; exit 1', true],
+  ])
+})
+
+// The gate on attempt 2 of run 10, after attempt 1's jobs before.
+async function retried(own: unknown[], before: unknown[]) {
+  const gh = await fakeGitHub([], 200, 202, own, before)
+  const said: [string, boolean][] = []
+  try {
+    const env = {
+      ...gh.env,
+      GITHUB_RUN_ATTEMPT: "2",
+      INPUT_PLAN: plan("final"),
+    }
+    const green = await gate(env, (text, error = false) =>
+      said.push([text, error])
+    )
+    return { green, said }
+  } finally {
+    gh.close()
+  }
+}
+
+test("a retry that passes is green and names the step that failed before", async () => {
+  const passed = { ...STYLE, conclusion: "success", steps: [] }
+  const { green, said } = await retried([passed], [STYLE])
+  assert.equal(green, true)
+  assert.deepEqual(said, [
+    [
+      'style failed at step Run echo "lint fails"; sleep 45; exit 1 on the attempt before and passed on this one (attempt 2).',
+      false,
+    ],
+    ["Every check ran and passed.", false],
+  ])
+})
+
+test("a job that fails on the retry too failed twice", async () => {
+  const { green, said } = await retried([STYLE], [STYLE])
+  assert.equal(green, false)
+  assert.deepEqual(said, [
+    [
+      'style failed twice at step Run echo "lint fails"; sleep 45; exit 1',
+      true,
+    ],
   ])
 })
 
