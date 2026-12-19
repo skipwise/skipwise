@@ -1,0 +1,17 @@
+name: Skipwise full run
+description: Re-runs a pull request's "+full" quick run once it ends, as its full run, unless a newer commit or an earlier re-run makes it moot.
+author: skipwise
+inputs:
+  run:
+    description: The quick run's id, which the gate step passes in.
+    required: true
+  token:
+    description: Reads the run and its pull request and re-runs the run; needs actions write and pull-requests read. Never sent anywhere else.
+    default: ${{ github.token }}
+branding:
+  icon: fast-forward
+  color: green
+runs:
+  # Node 24 runs the TypeScript files directly, so there is no build step.
+  using: node24
+  main: ../src/full.ts

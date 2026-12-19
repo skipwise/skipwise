@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { parseHint, pickStage } from "./event.ts"
+import { hintStage, parseHint, pickStage } from "./event.ts"
 
 const A = "a".repeat(40)
 const B = "b".repeat(40)
@@ -80,4 +80,23 @@ test("hint comes from the last Skipwise-Run line", () => {
   assert.deepEqual(parseHint("x\n\nSkipwise-Run: ,\n"), [])
   assert.equal(parseHint("fix typo\n\nsee Skipwise-Run: style"), undefined)
   assert.equal(parseHint(""), undefined)
+})
+
+test("+full is kept apart from the hint and makes a re-run final", () => {
+  const stage = pickStage("pull_request", pr(false), M)
+  const message = "x\n\nSkipwise-Run: style +full"
+  const quick = hintStage(stage, { message })
+  assert.equal(quick.final, false)
+  if (!quick.final) {
+    assert.deepEqual(quick.hint, ["style"])
+    assert.equal(quick.full, true)
+  }
+  assert.equal(hintStage(stage, { message }, 2).final, true)
+  const plain = hintStage(stage, { message: "x\n\nSkipwise-Run: style" }, 2)
+  assert.equal(plain.final, false)
+  if (!plain.final) assert.equal(plain.full, false)
+  assert.equal(
+    hintStage(stage, { message: "x\n\nSkipwise-Run: +full" }, Number.NaN).final,
+    false
+  )
 })

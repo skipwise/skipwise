@@ -2,6 +2,7 @@ import { appendFileSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { isRecord } from "./config.ts"
+import { startFull } from "./full.ts"
 import { type Env, errorText } from "./github.ts"
 import { result, runJobs } from "./reuse.ts"
 
@@ -12,7 +13,8 @@ const MAX_MISSES = 3
 // A check this run took from an older run where it was still running.
 type Adopted = { name: string; run: number }
 
-type GatePlan = { final: boolean; adopted: Adopted[] }
+// full: a quick run whose Skipwise-Run line had "+full".
+type GatePlan = { final: boolean; full: boolean; adopted: Adopted[] }
 
 // One line for the log and the job summary; error lines turn the gate red.
 type Say = (text: string, error?: boolean) => void
@@ -28,7 +30,11 @@ function readPlan(text: string): GatePlan | undefined {
       if (!Number.isSafeInteger(c.adopt)) return undefined
       adopted.push({ name: c.name, run: Number(c.adopt) })
     }
-    return { final: plan.stage === "final", adopted }
+    return {
+      final: plan.stage === "final",
+      full: plan.stage !== "final" && plan.full === true,
+      adopted,
+    }
   } catch {
     return undefined
   }
@@ -135,6 +141,10 @@ export async function gate(
     return false
   }
   if (!(await waitAdopted(env, plan.adopted, say, pollMs))) return false
+  if (plan.full) {
+    await startFull(env, say)
+    return false
+  }
   if (!plan.final) {
     say(
       "No full run yet: push once without a Skipwise-Run line before merge.",

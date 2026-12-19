@@ -13,7 +13,10 @@
   Skipwise-Run: test,lint
   ```
 
-- When you are done, push one commit without the line (an empty commit is
-  fine: `git commit --allow-empty -m "run every check"`). Every check then
-  runs on the final commit, and the `gate` check must be green before
-  merging. After a quick run the gate stays red.
+- When your last commit should be the final one, add `+full` to its line
+  (`Skipwise-Run: test,lint +full`): if that quick run passes, Skipwise
+  starts the full run on the same commit by itself, with no extra push.
+  Otherwise, when you are done, push one commit without the line (an empty
+  commit is fine: `git commit --allow-empty -m "run every check"`). Every
+  check then runs on the final commit, and the `gate` check must be green
+  before merging. After a quick run the gate stays red.
