@@ -20,6 +20,7 @@ export type ConfigResult =
       skipOnFinal: boolean
       reusePassed: boolean
       stopOnFinal: boolean
+      retryOnce: boolean
       ruleFiles: string[]
     }
   | { ok: false; reason: string; names: string[] }
@@ -68,6 +69,7 @@ export function parseConfig(raw: unknown): ConfigResult {
     skipOnFinal = false,
     reusePassed = false,
     stopOnFinal = false,
+    retryOnce = false,
     ruleFiles = [],
   } = isRecord(raw) ? raw : {}
   if (typeof skipOnFinal !== "boolean") {
@@ -78,6 +80,9 @@ export function parseConfig(raw: unknown): ConfigResult {
   }
   if (typeof stopOnFinal !== "boolean") {
     return { ok: false, reason: "stopOnFinal must be true or false", names }
+  }
+  if (typeof retryOnce !== "boolean") {
+    return { ok: false, reason: "retryOnce must be true or false", names }
   }
   if (!isNameList(ruleFiles)) {
     return {
@@ -108,6 +113,7 @@ export function parseConfig(raw: unknown): ConfigResult {
     skipOnFinal,
     reusePassed,
     stopOnFinal,
+    retryOnce,
     ruleFiles,
   }
 }

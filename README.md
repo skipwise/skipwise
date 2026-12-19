@@ -375,6 +375,55 @@ test:
   check, since a cancelled check would otherwise block the pull request on
   its own.
 
+## Retry a failed job once (optional)
+
+A job can fail by chance: a lost runner, a network error, a flaky test.
+Re-running the whole run repeats every job. Add `"retryOnce": true` next to
+`checks` and Skipwise re-runs only the jobs that failed, once:
+
+```json
+{
+  "retryOnce": true,
+  "checks": { "test": { "paths": ["src/**"] } }
+}
+```
+
+For example: `test` fails at `Run npm test`, and the stop step cancels
+`style`. When the run ends, the helper re-runs `test`, `style` and the gate
+as attempt 2 of the same run; `plan` and the jobs that passed keep their
+results. `test` passes, and the gate on the pull request turns green.
+
+- **Visible, not hidden.** The helper's job summary says what failed and
+  that it is retrying. The gate of attempt 2 says
+  `test failed at step Run npm test on the attempt before and passed on this one (attempt 2)`,
+  or, still red, `test failed twice at step Run npm test`. The dashboard
+  report sends the run's attempt.
+- **Only when a step really failed**, in a job other than the gate, or
+  GitHub failed the job itself (a lost runner, a timeout). A run someone
+  cancelled, or a quick run that is red only at the gate, is not retried.
+- **Once.** A run with a failed check on an earlier attempt is never
+  retried again. A `+full` re-run that fails still gets its one retry.
+- **Never on stale code.** Nothing is retried when the branch has a newer
+  commit, or for a fork's pull request. That also holds with
+  [keep work](#keep-work-when-the-agent-pushes-again): when an older run
+  fails after a newer push, the newer run's gate reports the fail.
+- **With the stop step**, the cancelled jobs are re-run too, so the whole
+  quick or full run gets its answer.
+- Any value other than `true` or `false` makes the config invalid, and
+  every check runs (and nothing is retried).
+
+Setup, once: copy [`examples/skipwise-after.yml`](examples/skipwise-after.yml)
+to `.github/workflows/` and merge it to the default branch (the same helper
+as [`+full`](#full-run-on-request-optional)). GitHub can re-run failed jobs
+only once a run has ended, so the helper starts on `workflow_run` when your
+CI workflow completes; set `workflows:` to its `name:`. Its step,
+`skipwise/skipwise/retry@v1`, reads the run's jobs and `.skipwise.json` at
+its head commit and asks for the re-run with the job's token
+(`permissions: { actions: write, contents: read }`, already in the
+example). Without `retryOnce` it only says why it retried nothing. Keep the
+gate step's default name (`Run skipwise/skipwise/gate@...`): the helper
+tells the gate job apart by it.
+
 ## Dashboard (optional)
 
 The gate job can send each run to the Skipwise dashboard, to show which
@@ -508,6 +557,7 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 | `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                    |
 | `gate/`          | The gate step (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                             |
 | `full/`          | The `+full` helper step (`full/action.yml`, runs `src/full.ts`)                                                                                                                                   |
+| `retry/`         | The retry-once helper step (`retry/action.yml`, runs `src/retry.ts`)                                                                                                                              |
 | `examples/`      | A ready-to-copy workflow, the helper workflow (`skipwise-after.yml`), `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                       |
 | `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                                |
 | `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                                        |
