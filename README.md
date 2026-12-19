@@ -56,7 +56,7 @@ setting `permissions:` on a job replaces the defaults, so list
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `plan`           | `contents: read`; with `reusePassed`: `actions: write` (cancel older runs), `pull-requests: read`; for the dashboard's live view: `id-token: write`                                                                                                   |
 | `gate`           | `actions: read` (name the failed step, wait for [kept work](#keep-work-when-the-agent-pushes-again)); `actions: write` with [`+full`](#full-run-on-request-optional); `id-token: write` and `contents: read` for the [dashboard](#dashboard-optional) |
-| a check job      | nothing; `actions: write` and `contents: read` with the [stop step](#stop-early-optional)                                                                                                                                                             |
+| a check job      | nothing (the items step too); `actions: write` and `contents: read` with the [stop step](#stop-early-optional)                                                                                                                                        |
 | `skipwise-after` | `actions: write`, `contents: read`, `pull-requests: read` (in the example)                                                                                                                                                                            |
 
 Without `actions: read` the gate still decides from `needs`; it only can't
@@ -119,7 +119,9 @@ each one cares about:
 - `needs` (optional): checks this one depends on. When a check runs, every
   check it needs runs too, and theirs in turn. Order the jobs yourself with
   `needs:` in the workflow; Skipwise only decides run or skip.
-- Every check needs `paths`, `always: true`, or both. Any other key makes
+- `items` (optional): split the check into items, one per matching folder
+  ([split a check into items](#split-a-check-into-items)).
+- Every check needs `paths`, `items` or `always: true`. Any other key makes
   every check run. A config Skipwise cannot read fails the plan job.
 - Check names are letters, digits, `_` and `-` (they are output names), and
   `plan` is taken; any other name fails the plan job.
@@ -290,6 +292,96 @@ style:
 - The job still starts and installs whenever one of its steps runs, so a
   check that should save the most time is best as its own job.
 
+### Split a check into items
+
+A big check that tests many apps or components can run per item: only the
+items a change touched run, each one passed is reused on its own, and a
+matrix spreads them over runners. Name the folders in `items`:
+
+```json
+{
+  "checks": {
+    "ui": {
+      "items": ["components/*"],
+      "paths": ["package-lock.json", "shared/**"],
+      "perJob": 4
+    }
+  }
+}
+```
+
+- **`items`:** folder patterns (globs). Each folder in the checkout that
+  matches one and holds a tracked file is one item; a change under it runs
+  that item.
+- **`paths`** (optional with `items`): shared inputs. A change to one runs
+  every item.
+- **`perJob`** (optional, default 1): how many items one matrix job runs.
+
+The check's output is then the items to run, as a JSON list of groups
+(`["components/a components/b", "components/c"]`), or empty when none
+runs. Feed it to the matrix and run each group with the items step:
+
+```yaml
+ui:
+  needs: plan
+  if: needs.plan.outputs.ui
+  strategy:
+    fail-fast: false
+    matrix:
+      items: ${{ fromJSON(needs.plan.outputs.ui) }}
+  runs-on: ubuntu-latest
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - run: npm ci
+    - uses: skipwise/skipwise/items@v1
+      with:
+        items: ${{ matrix.items }}
+        run: npm test --prefix "$ITEM"
+```
+
+`run` runs once per item, in bash from the workspace, with the item's folder
+in `ITEM`. It keeps going after a failed item, so every item of the group
+gets a result, and the step fails when one failed. When a command checks
+the whole group at once (build these four, then test them), use
+`run-group` instead: it runs once with the items in `ITEMS`, separated by
+spaces, and may write a line `<item> passed` or `<item> failed` per item to
+the file at `$SKIPWISE_RESULTS`. An item it leaves out takes the command's
+result.
+
+```yaml
+- uses: skipwise/skipwise/items@v1
+  with:
+    items: ${{ matrix.items }}
+    run-group: ./scripts/check-group.sh $ITEMS
+```
+
+- **Each item counts on its own.** The step logs each item's result as soon
+  as it ends (no artifact, no cache, no permission). With
+  [`reusePassed`](#reuse-earlier-passes-optional), an item that passed
+  earlier in the pull request is skipped while nothing under it or in
+  `paths` changed, even when another item of its job failed; a newer fail
+  of it is never skipped over. With
+  [keep work](#keep-work-when-the-agent-pushes-again), an item an older run
+  is still testing is waited for, item by item.
+- **The gate checks every item.** It reads the step's lines and names each
+  item that failed (`ui: components/b failed.`) or has no result (a job
+  cancelled before it, or no items step), red; an item taken from an older
+  run must have passed there.
+- **A quick run runs the changed items** (all of them when a shared path
+  changed); the hint names the check, not items. The final run runs every
+  item, minus reused ones (or only changed ones with `skipOnFinal`). A rule
+  file change runs every item, and a check that needs an item check runs
+  all its items.
+- **A job re-runs whole.** [Retry](#retry-a-failed-job-once-optional) and
+  "Re-run failed jobs" run every item of the failed job again; the
+  [stop step](#stop-early-optional) after the items step stops the run as
+  for any job, and items that finished before keep their result.
+- **The plan job fails** when an item check matches no folder, or a folder
+  name has a space or comma (it would break the matrix value). A failed
+  plan job keeps the gate red.
+- `fail-fast: false` keeps one failed job from cancelling the others, so
+  each item gets its result.
+
 ### Choose a runner (or any setting) from the hint
 
 Declare the settings an agent may pick under `vars`, each with a default
@@ -351,7 +443,8 @@ step and no token (except to reuse earlier passes).
    check is ignored, with a warning in the job summary and the log; when no
    known name is left, the line acts like an empty `Skipwise-Run:` line
    (skip by paths only). `key=value` words pick [vars](#choose-a-runner-or-any-setting-from-the-hint).
-4. **Answer.** One output per check (`true` to run, empty to skip), one per
+4. **Answer.** One output per check (`true` to run, empty to skip; an
+   [item check](#split-a-check-into-items) gets its groups to run), one per
    var (its value), `plan` (the
    decisions as one line of JSON, for the gate), and a table in the job
    summary with every check, run or skip, and the reason. The gate stays
@@ -637,18 +730,19 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 
 ## Folders
 
-| Path             | What                                                                                                                                                                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `supersede.ts`, `plan-output.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`, `vars.ts`) |
-| `action.yml`     | The GitHub Action                                                                                                                                                                                                              |
-| `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                                                 |
-| `gate/`          | The gate step and dashboard report (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                                     |
-| `full/`          | The `+full` helper step (`full/action.yml`, runs `src/full.ts`)                                                                                                                                                                |
-| `retry/`         | The retry-once helper step (`retry/action.yml`, runs `src/retry.ts`)                                                                                                                                                           |
-| `examples/`      | A ready-to-copy workflow, the helper workflow (`skipwise-after.yml`), `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                    |
-| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                                                             |
-| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                                                                     |
-| `.skipwise.json` | This repo's own checks                                                                                                                                                                                                         |
+| Path             | What                                                                                                                                                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `supersede.ts`, `plan-output.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`, `vars.ts`, `items.ts`) |
+| `action.yml`     | The GitHub Action                                                                                                                                                                                                                          |
+| `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                                                             |
+| `gate/`          | The gate step and dashboard report (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                                                 |
+| `items/`         | The items step (`items/action.yml`, runs `src/item-step.ts`; `src/item-results.ts` reads its lines, `src/gate-items.ts` checks them in the gate)                                                                                           |
+| `full/`          | The `+full` helper step (`full/action.yml`, runs `src/full.ts`)                                                                                                                                                                            |
+| `retry/`         | The retry-once helper step (`retry/action.yml`, runs `src/retry.ts`)                                                                                                                                                                       |
+| `examples/`      | A ready-to-copy workflow, the helper workflow (`skipwise-after.yml`), `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                                |
+| `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                                                                         |
+| `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                                                                                 |
+| `.skipwise.json` | This repo's own checks                                                                                                                                                                                                                     |
 
 ## License
 
