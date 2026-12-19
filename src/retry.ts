@@ -1,9 +1,9 @@
 import { appendFileSync, readFileSync } from "node:fs"
 
 import { CONFIG_FILE, isRecord, parseConfig } from "./config.ts"
-import { checkFailed, failedSteps } from "./gate.ts"
+import { checkFailed, failedStep } from "./gate.ts"
 import { type Env, errorText, GitHubError, githubRequest } from "./github.ts"
-import { attemptJobs } from "./reuse.ts"
+import { runJobs } from "./reuse.ts"
 
 const TIMEOUT_MS = 10_000
 
@@ -72,25 +72,32 @@ async function branchHead(
   return isRecord(body) && isRecord(body.commit) ? body.commit.sha : undefined
 }
 
-// Why the finished run is not retried, or undefined to retry it. Reads the
-// config, the branch head and every attempt's jobs at once.
-async function whyNot(
+// The checks that failed in the run's last attempt, or why it is not
+// retried. Each read only when the one before leaves a retry possible: the
+// config (one call without retryOnce), the last attempt's jobs, then the
+// branch head and the earlier attempts' jobs at once.
+async function decide(
   env: Env,
   run: Finished,
   signal: AbortSignal
-): Promise<string | undefined> {
-  const earlier = Array.from({ length: run.attempt - 1 }, (_, i) => i + 1)
-  const [on, head, before] = await Promise.all([
-    retryOn(env, run.sha, signal),
-    branchHead(env, run.branch, signal),
-    Promise.all(earlier.map((n) => attemptJobs(env, run.id, n, signal))),
-  ])
+): Promise<string | Record<string, unknown>[]> {
+  const on = await retryOn(env, run.sha, signal)
   if (on !== true) return on
+  const jobs = await runJobs(env, run.id, signal, run.attempt)
+  const failed = jobs.filter(checkFailed)
+  if (failed.length === 0) {
+    return "no step of a check failed (only the gate, or a cancel by hand)"
+  }
+  const earlier = Array.from({ length: run.attempt - 1 }, (_, i) => i + 1)
+  const [head, before] = await Promise.all([
+    branchHead(env, run.branch, signal),
+    Promise.all(earlier.map((n) => runJobs(env, run.id, signal, n))),
+  ])
   if (before.flat().some(checkFailed)) {
     return "a check failed on an earlier attempt too, so this run had its one retry"
   }
   if (head !== run.sha) return `a newer commit was pushed to ${run.branch}`
-  return undefined
+  return failed
 }
 
 // Re-runs the failed and cancelled jobs of the finished run once, when
@@ -122,20 +129,15 @@ export async function retry(
       return
     }
     const signal = AbortSignal.timeout(TIMEOUT_MS)
-    const jobs = await attemptJobs(env, run.id, run.attempt, signal)
-    const failed = jobs.filter(checkFailed)
-    const why =
-      failed.length === 0
-        ? "no step of a check failed (only the gate, or a cancel by hand)"
-        : await whyNot(env, run, signal)
-    if (why !== undefined) {
-      say({ text: `${ended}: not retried, ${why}.`, warning: false })
+    const failed = await decide(env, run, signal)
+    if (typeof failed === "string") {
+      say({ text: `${ended}: not retried, ${failed}.`, warning: false })
       return
     }
-    const named = failed.map(
-      (job) =>
-        failedSteps([job])[0] ?? `${String(job.name)} ${String(job.conclusion)}`
-    )
+    const named = failed.map((job) => {
+      const step = failedStep(job)
+      return `${String(job.name)} ${step === undefined ? String(job.conclusion) : `failed at step ${step}`}`
+    })
     say({
       text: `${ended}: ${named.join("; ")}. Retrying once: GitHub re-runs the failed and cancelled jobs, the jobs that need them and the gate, as attempt ${run.attempt + 1}.`,
       warning: false,

@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { isRecord } from "./config.ts"
 import { startFull } from "./full.ts"
 import { type Env, errorText } from "./github.ts"
-import { attemptJobs, result, runJobs } from "./reuse.ts"
+import { result, runJobs } from "./reuse.ts"
 
 const POLL_MS = 30_000
 const TIMEOUT_MS = 10_000
@@ -102,7 +102,7 @@ function steps(job: Record<string, unknown>): Record<string, unknown>[] {
 
 // The job's first failed step, undefined when none failed. A job the stop
 // step cancelled after its step failed keeps that step's failure.
-function failedStep(job: Record<string, unknown>): string | undefined {
+export function failedStep(job: Record<string, unknown>): string | undefined {
   const step = steps(job).find((s) => s.conclusion === "failure")
   return step === undefined ? undefined : String(step.name)
 }
@@ -140,9 +140,7 @@ async function readJobs(
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const [jobs, earlier] = await Promise.all([
     runJobs(env, run, signal),
-    attempt > 1
-      ? attemptJobs(env, run, attempt - 1, signal).catch(() => [])
-      : [],
+    attempt > 1 ? runJobs(env, run, signal, attempt - 1).catch(() => []) : [],
   ])
   const before = new Map<string, string>()
   for (const job of earlier) {
@@ -164,24 +162,23 @@ async function runFailed(env: Env, say: Say): Promise<boolean> {
   } catch {
     return false
   }
-  const { jobs, before } = read
-  const done = jobs.filter((j) => j.status === "completed")
+  const done = read.jobs.filter((j) => j.status === "completed")
+  let named = false
   for (const job of done) {
-    const step = before.get(String(job.name))
-    if (job.conclusion === "success" && step !== undefined) {
+    const name = String(job.name)
+    const earlier = read.before.get(name)
+    const step = failedStep(job)
+    if (step !== undefined) {
+      const twice = earlier === undefined ? "" : " twice"
+      say(`${name} failed${twice} at step ${step}`, true)
+      named = true
+    } else if (job.conclusion === "success" && earlier !== undefined) {
       say(
-        `${String(job.name)} failed at step ${step} on the attempt before and passed on this one (attempt ${env.GITHUB_RUN_ATTEMPT}).`
+        `${name} failed at step ${earlier} on the attempt before and passed on this one (attempt ${env.GITHUB_RUN_ATTEMPT}).`
       )
     }
   }
-  const named = done.flatMap((job) => {
-    const step = failedStep(job)
-    if (step === undefined) return []
-    const twice = before.has(String(job.name)) ? " twice" : ""
-    return [`${String(job.name)} failed${twice} at step ${step}`]
-  })
-  for (const line of named) say(line, true)
-  if (named.length > 0) return true
+  if (named) return true
   const bad = done.some(
     (j) => j.conclusion === "failure" || j.conclusion === "cancelled"
   )

@@ -72,18 +72,6 @@ export async function runJobs(
   return records(isRecord(body) ? body.jobs : [])
 }
 
-// The jobs of one attempt of a run.
-export async function attemptJobs(
-  env: Env,
-  id: number,
-  attempt: number,
-  signal: AbortSignal
-): Promise<Record<string, unknown>[]> {
-  const path = `/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`
-  const body: unknown = await (await githubRequest(env, path, signal)).json()
-  return records(isRecord(body) ? body.jobs : [])
-}
-
 // The log line a later run reads; only pull request runs print it.
 export function testedLine(
   { env, event }: Run,

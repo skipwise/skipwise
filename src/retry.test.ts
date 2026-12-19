@@ -38,7 +38,7 @@ type Fake = {
 // jobs (attempt 1 first), .skipwise.json at HEAD with config, the fix branch
 // with head, and the re-run call with rerunStatus.
 async function fakeGitHub({
-  attempts = [[job("build", "success"), FLAKY, GATE]],
+  attempts = [],
   config = { retryOnce: true, checks: { test: { always: true } } },
   head = HEAD,
   rerunStatus = 201,
@@ -79,7 +79,7 @@ async function said(
   run: Record<string, unknown> = {}
 ): Promise<{ outcomes: Outcome[]; seen: string[] }> {
   const attempts = fake.attempts ?? [[]]
-  const gh = await fakeGitHub(fake)
+  const gh = await fakeGitHub({ ...fake, attempts })
   try {
     const eventPath = join(mkdtempSync(join(tmpdir(), "skipwise-")), "e.json")
     const workflowRun = {
