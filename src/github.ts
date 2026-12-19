@@ -55,7 +55,11 @@ export async function githubRequest(
   const api = env.GITHUB_API_URL ?? "https://api.github.com"
   const response = await fetch(`${api}/repos/${env.GITHUB_REPOSITORY}${path}`, {
     method,
-    headers: { authorization: `Bearer ${env.INPUT_TOKEN ?? ""}`, accept },
+    headers: {
+      authorization: `Bearer ${env.INPUT_TOKEN ?? ""}`,
+      accept,
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   })

@@ -194,6 +194,18 @@ test("a passed +full quick run starts the full run and stays red", async () => {
     false
   )
   assert.equal(push.said.at(-1)?.[1], true)
+  const rerun = await verdict([], full, 200, [], {
+    ...pr,
+    GITHUB_RUN_ATTEMPT: "2",
+  })
+  assert.equal(
+    rerun.seen.some((u) => u.includes("dispatches")),
+    false
+  )
+  assert.deepEqual(rerun.said.at(-1), [
+    "This run was re-run, so +full starts nothing. Push once without a Skipwise-Run line for the full run.",
+    true,
+  ])
   // A failed job keeps it red without starting anything.
   const failed = await verdict(
     [],

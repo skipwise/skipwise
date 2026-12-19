@@ -1,20 +1,19 @@
-import { appendFileSync, readFileSync } from "node:fs"
+import { appendFileSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { isRecord } from "./config.ts"
-import { type Env, errorText, GitHubError, githubRequest } from "./github.ts"
+import { startFull } from "./full.ts"
+import { type Env, errorText } from "./github.ts"
 import { result, runJobs } from "./reuse.ts"
 
 const POLL_MS = 30_000
 const TIMEOUT_MS = 10_000
 const MAX_MISSES = 3
-// The workflow that re-runs a passed "+full" quick run as its full run.
-const FULL_WORKFLOW = "skipwise-after.yml"
 
 // A check this run took from an older run where it was still running.
 type Adopted = { name: string; run: number }
 
-// full: the quick run's Skipwise-Run line had "+full".
+// full: a quick run whose Skipwise-Run line had "+full".
 type GatePlan = { final: boolean; full: boolean; adopted: Adopted[] }
 
 // One line for the log and the job summary; error lines turn the gate red.
@@ -31,7 +30,11 @@ function readPlan(text: string): GatePlan | undefined {
       if (!Number.isSafeInteger(c.adopt)) return undefined
       adopted.push({ name: c.name, run: Number(c.adopt) })
     }
-    return { final: plan.stage === "final", full: plan.full === true, adopted }
+    return {
+      final: plan.stage === "final",
+      full: plan.stage !== "final" && plan.full === true,
+      adopted,
+    }
   } catch {
     return undefined
   }
@@ -124,45 +127,6 @@ async function runFailed(env: Env, say: Say): Promise<boolean> {
   return bad
 }
 
-// Starts the helper workflow on the default branch (so a pull request
-// cannot change it), which re-runs this run once it ends: that re-run is the
-// full run. Only a pull request's token can, and only once per run: the
-// re-run is final, so its gate never gets here.
-async function startFull(env: Env, say: Say): Promise<void> {
-  const push = "Push once without a Skipwise-Run line for the full run."
-  try {
-    if (env.GITHUB_EVENT_NAME !== "pull_request") {
-      say(`+full works on pull requests only. ${push}`, true)
-      return
-    }
-    const event: unknown = JSON.parse(
-      readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8")
-    )
-    const repo = isRecord(event) ? event.repository : undefined
-    const ref = isRecord(repo) ? repo.default_branch : undefined
-    if (typeof ref !== "string")
-      throw new Error("no default branch in the event")
-    const path = `/actions/workflows/${FULL_WORKFLOW}/dispatches`
-    const body = { ref, inputs: { run: env.GITHUB_RUN_ID ?? "" } }
-    await githubRequest(env, path, AbortSignal.timeout(TIMEOUT_MS), {
-      method: "POST",
-      body,
-    })
-    say(
-      "This quick run passed, so Skipwise started the full run, as +full asked: it re-runs this run once it ends, and its gate decides."
-    )
-  } catch (error) {
-    const status = error instanceof GitHubError ? error.status : 0
-    const why =
-      status === 404
-        ? `.github/workflows/${FULL_WORKFLOW} is not on the default branch (see "Full run on request" in the README)`
-        : status === 403
-          ? "GitHub refused the job's token (403); give the gate job `actions: write` (a fork's pull request can't)"
-          : errorText(error)
-    say(`Could not start the full run: ${why}. ${push}`, true)
-  }
-}
-
 // The gate's verdict for this run. true (green) only on a full run where no
 // job failed and whose adopted checks all passed in their older runs.
 export async function gate(
@@ -177,7 +141,7 @@ export async function gate(
     return false
   }
   if (!(await waitAdopted(env, plan.adopted, say, pollMs))) return false
-  if (!plan.final && plan.full) {
+  if (plan.full) {
     await startFull(env, say)
     return false
   }

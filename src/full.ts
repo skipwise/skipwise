@@ -1,11 +1,19 @@
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { isRecord } from "./config.ts"
-import { type Env, errorText, githubRequest } from "./github.ts"
+import {
+  type Env,
+  errorText,
+  GitHubError,
+  githubRequest,
+  readRun,
+} from "./github.ts"
 
 const POLL_MS = 5_000
 const MAX_POLLS = 120
 const TIMEOUT_MS = 10_000
+// The helper workflow that re-runs a passed "+full" quick run.
+const HELPER = "skipwise-after.yml"
 
 // What the step did: error when it could not tell or could not re-run.
 export type Outcome = { text: string; error: boolean }
@@ -20,6 +28,57 @@ async function read(env: Env, path: string): Promise<Record<string, unknown>> {
   return isRecord(body) ? body : {}
 }
 
+// For the gate of a passed "+full" quick run: starts the helper workflow on
+// the default branch (so a pull request cannot change it), which re-runs
+// this run once it ends. Only a pull request's token can, and only once per
+// run: the re-run is final, so its gate never gets here.
+export async function startFull(
+  env: Env,
+  say: (text: string, error?: boolean) => void
+): Promise<void> {
+  const push = "Push once without a Skipwise-Run line for the full run."
+  if (env.GITHUB_EVENT_NAME !== "pull_request") {
+    say(`+full works on pull requests only. ${push}`, true)
+    return
+  }
+  // "Re-run failed jobs" keeps the quick plan; the helper re-runs only
+  // attempt 1, so a re-run starts nothing.
+  if (env.GITHUB_RUN_ATTEMPT !== undefined && env.GITHUB_RUN_ATTEMPT !== "1") {
+    say(`This run was re-run, so +full starts nothing. ${push}`, true)
+    return
+  }
+  const { event } = readRun(env, process.cwd())
+  const repo = isRecord(event) ? event.repository : undefined
+  const ref = isRecord(repo) ? repo.default_branch : undefined
+  try {
+    if (typeof ref !== "string")
+      throw new Error("the event has no default branch")
+    await githubRequest(
+      env,
+      `/actions/workflows/${HELPER}/dispatches`,
+      AbortSignal.timeout(TIMEOUT_MS),
+      {
+        method: "POST",
+        body: { ref, inputs: { run: env.GITHUB_RUN_ID ?? "" } },
+      }
+    )
+    say(
+      "This quick run passed, so Skipwise started the full run, as +full asked: it re-runs this run once it ends, and its gate decides."
+    )
+  } catch (error) {
+    const status = error instanceof GitHubError ? error.status : 0
+    let why = errorText(error)
+    if (status === 404) {
+      why = `.github/workflows/${HELPER} is not on the default branch (see "Full run on request" in the README)`
+    }
+    if (status === 403) {
+      why =
+        "GitHub refused the job's token (403); give the gate job `actions: write` (a fork's pull request can't)"
+    }
+    say(`Could not start the full run: ${why}. ${push}`, true)
+  }
+}
+
 // Waits for the quick run to end, then re-runs it, once, while it is still
 // the pull request's newest commit: the re-run is its full run. A newer
 // commit's own run decides instead.
@@ -29,10 +88,10 @@ export async function fullRun(env: Env, pollMs = POLL_MS): Promise<Outcome> {
     return { text: `"${id}" is not a run id.`, error: true }
   const skip = (why: string) => ({ text: `No full run: ${why}.`, error: false })
   try {
-    let run = await read(env, `/actions/runs/${id}`)
+    let run: Record<string, unknown> = {}
     for (let i = 0; run.status !== "completed"; i += 1) {
       if (i >= MAX_POLLS) return skip(`run ${id} did not end in time`)
-      await sleep(pollMs)
+      if (i > 0) await sleep(pollMs)
       run = await read(env, `/actions/runs/${id}`)
     }
     if (run.event !== "pull_request") return skip("not a pull request run")

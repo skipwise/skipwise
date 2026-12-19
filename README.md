@@ -4,9 +4,9 @@ Run only the CI checks a change needs, with a safe gate before merge.
 
 An agent pushes a small change with a `Skipwise-Run:` line naming the
 checks it wants. Skipwise runs just those, so the agent hears back in a
-minute or two. When the agent is done, it pushes once without the line:
-everything runs on the final commit, and the one required check (the gate)
-turns green only after that. Nothing skipped reaches `main` untested.
+minute or two. When the agent is done, it pushes once without the line, or
+adds `+full` to the line of its last commit: everything runs on the final
+commit, and the one required check (the gate) turns green only after that. Nothing skipped reaches `main` untested.
 
 Status: early (v1).
 
@@ -51,10 +51,13 @@ Paste this into your `CLAUDE.md`, `AGENTS.md` or Cursor rules (also in
   Skipwise-Run: test,lint
   ```
 
-- When you are done, push one commit without the line (an empty commit is
-  fine: `git commit --allow-empty -m "run every check"`). Every check then
-  runs on the final commit, and the `gate` check must be green before
-  merging. After a quick run the gate stays red.
+- When your last commit should be the final one, add `+full` to its line
+  (`Skipwise-Run: test,lint +full`): if that quick run passes, Skipwise
+  starts the full run on the same commit by itself, with no extra push.
+  Otherwise, when you are done, push one commit without the line (an empty
+  commit is fine: `git commit --allow-empty -m "run every check"`). Every
+  check then runs on the final commit, and the `gate` check must be green
+  before merging. After a quick run the gate stays red.
 ````
 
 ## Config
@@ -252,7 +255,8 @@ step and no token (except to reuse earlier passes).
    its base, or the push's before and after. It fetches only the commits it
    needs, with the credentials `actions/checkout` left behind.
 3. **Hint.** The last `Skipwise-Run: style,types` line in the head commit
-   message; names are split by commas, spaces or both. A name that is not a
+   message; names are split by commas, spaces or both. `+full` is not a
+   name: it asks for the [full run on request](#full-run-on-request-optional). A name that is not a
    check is ignored, with a warning in the job summary and the log; when no
    known name is left, the line acts like an empty `Skipwise-Run:` line
    (skip by paths only).
@@ -273,7 +277,8 @@ Two things to keep in your workflow:
   the pull request's `gate`.
 - **Re-running a quick run doesn't pass the gate.** The head commit's message
   still has the line, so it is quick again. Push a commit without the line
-  for a final run.
+  for a final run, or use [`+full`](#full-run-on-request-optional), whose
+  re-run is the final run.
 
 The action also sets a `plan` output: the decisions as one line of JSON. A
 check called `plan` gets no output of its own, so its job always runs. It
@@ -281,6 +286,45 @@ holds the reasons as the summary shows them, so changed file names (such as
 `src/a.ts changed`), the `Skipwise-Run:` names as written, and the plan
 job's id. It stays inside your workflow unless you pass it on; the
 dashboard report sends only fixed reasons and check names from it.
+
+## Full run on request (optional)
+
+An agent that knows its last commit is the final one adds `+full` to the
+line, `Skipwise-Run: test,lint +full` (or `Skipwise-Run: +full`). That run
+is quick as usual. When it passes, Skipwise starts the full run on the same
+commit by itself: no empty commit, no extra push.
+
+1. **The quick run passes.** Its gate stays red and says it started the
+   full run. It starts the helper workflow `skipwise-after.yml` on the
+   default branch with this run's id.
+2. **The helper re-runs it.** It waits for the quick run to end, then
+   re-runs it with the job's token: same pull request, same merge commit.
+3. **The re-run is the full run.** Its plan sees `+full` on attempt 2 and
+   runs every check (with `skipOnFinal`, skips by paths; with
+   `reusePassed`, reuses what attempt 1 passed). Its gate replaces the red
+   one on the pull request and decides as on any full run.
+
+Setup, once:
+
+- **Copy [`examples/skipwise-after.yml`](examples/skipwise-after.yml)** to
+  `.github/workflows/` and merge it to the default branch (GitHub only
+  starts a workflow it knows, and a pull request can't change it there).
+- **Give the gate job `permissions: { actions: write }`** (it was
+  `actions: read`), to start the helper.
+
+Safe by design:
+
+- **Once per commit.** The helper re-runs only attempt 1 of a run, and the
+  re-run's gate never starts it again.
+- **Never on stale code.** Nothing starts when a check failed or was
+  cancelled, when the run was cancelled, when the pull request is closed,
+  or when it has a newer commit (that commit's own run decides).
+- **Without `+full` nothing changes**; re-running a quick run by hand stays
+  quick. A failed start (no helper, no `actions: write`, or a fork's pull
+  request, whose token can't) says why in the gate, which stays red: push
+  once without the line, as before.
+- The stop step treats the re-run as the full run too, so it stops early
+  there only with `stopOnFinal`.
 
 ## Stop early (optional)
 
@@ -463,7 +507,8 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 | `action.yml`     | The GitHub Action                                                                                                                                                                                 |
 | `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                    |
 | `gate/`          | The gate step (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                             |
-| `examples/`      | A ready-to-copy workflow, `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                                                                   |
+| `full/`          | The `+full` helper step (`full/action.yml`, runs `src/full.ts`)                                                                                                                                   |
+| `examples/`      | A ready-to-copy workflow, the helper workflow (`skipwise-after.yml`), `.skipwise.json` and agent instructions (`AGENTS.md`)                                                                       |
 | `scripts/`       | Supply-chain checks: new package versions 7+ days old (`release-age.mjs`), npm audit (`audit.mjs`)                                                                                                |
 | `.github/`       | CI (run through Skipwise itself), Dependabot (7-day cooldown), PR template                                                                                                                        |
 | `.skipwise.json` | This repo's own checks                                                                                                                                                                            |
