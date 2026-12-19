@@ -128,7 +128,7 @@ test("skipOnFinal: a final run skips by paths and stays final", () => {
       ["build", false, "no matching files changed"],
     ]
   )
-  assert.match(outputs(result), /\nbuild=false\n.*\nfinal=true\n$/s)
+  assert.match(outputs(result), /\nbuild=false\nplan=\{"stage":"final",/)
   for (const branch of ["main", "fix"]) {
     const event = { event: push(branch), message: "second", name: "push" }
     const pushed = setup(config, undefined, event)
@@ -136,10 +136,10 @@ test("skipOnFinal: a final run skips by paths and stays final", () => {
   }
 })
 
-test("outputs end with final, and a check named final makes all run", () => {
+test("outputs end with the plan as one line of JSON", () => {
   const repo = setup()
   const quick = decideRun(readRun(repo.env, repo.clone))
-  const lines = outputs(quick, "plan").split("\n")
+  const lines = outputs(quick).split("\n")
   assert.deepEqual(lines.slice(0, 3), [
     "style=false",
     "docs=true",
@@ -147,7 +147,6 @@ test("outputs end with final, and a check named final makes all run", () => {
   ])
   assert.deepEqual(JSON.parse(lines[3]?.slice("plan=".length) ?? ""), {
     stage: "quick",
-    job: "plan",
     hint: ["docs"],
     full: false,
     checks: [
@@ -156,18 +155,7 @@ test("outputs end with final, and a check named final makes all run", () => {
       { name: "build", decision: "skip", reason: "no matching files changed" },
     ],
   })
-  assert.deepEqual(lines.slice(4), ["final=false", ""])
-  const config = { checks: { ...CONFIG.checks, final: { paths: ["*.txt"] } } }
-  const { clone, env } = setup(config)
-  const result = decideRun(readRun(env, clone))
-  assert.equal(result.final, true)
-  assert.match(result.why, /"final" is reserved/)
-  const text = outputs(result)
-  assert.match(
-    text,
-    /^style=true\ndocs=true\nbuild=true\nplan=\{"stage":"final","hint":\[\],/
-  )
-  assert.match(text, /\nfinal=true\n$/)
+  assert.deepEqual(lines.slice(4), [""])
 })
 
 // The second commit edits batch.yml; ci.yml runs Skipwise.

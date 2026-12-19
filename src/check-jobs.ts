@@ -1,7 +1,6 @@
 import { isRecord } from "./config.ts"
 
-/** One job of the run as the GitHub jobs API lists it. */
-export type ApiJob = {
+type Timed = {
   name: string
   conclusion: unknown
   createdAt: unknown
@@ -9,13 +8,16 @@ export type ApiJob = {
   completedAt: unknown
 }
 
+/** One job of the run as the GitHub jobs API lists it, with its steps. */
+export type ApiJob = Timed & { steps: Timed[] }
+
 /**
  * A check's job as reported: its own job; its matrix jobs merged, with
- * `count` of them and runnerMs their summed run time; or the one job that
- * runs it as a step, named in `in` (its time is an upper bound for the step;
- * a skipped step gets only the name).
+ * `count` of them and runnerMs their summed run time; or the step named like
+ * the check, with the job that ran it in `in` (merged the same way across a
+ * matrix).
  */
-export type CheckJob = Omit<ApiJob, "name"> & {
+export type CheckJob = Omit<Timed, "name"> & {
   runnerMs?: number
   count?: number
   in?: string
@@ -32,17 +34,31 @@ const RESULTS = [
   "skipped",
 ]
 
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : []
+}
+
+// A step has no created time; it is queued once its job starts.
+function timed(item: Record<string, unknown>, name: string): Timed {
+  return {
+    name,
+    conclusion: item.conclusion,
+    createdAt: item.created_at ?? item.started_at,
+    startedAt: item.started_at,
+    completedAt: item.completed_at,
+  }
+}
+
 export function apiJobs(body: unknown): ApiJob[] {
-  const list = isRecord(body) && Array.isArray(body.jobs) ? body.jobs : []
-  return list.filter(isRecord).flatMap((job) =>
+  const jobs = records(isRecord(body) ? body.jobs : [])
+  return jobs.flatMap((job) =>
     typeof job.name === "string"
       ? [
           {
-            name: job.name,
-            conclusion: job.conclusion,
-            createdAt: job.created_at,
-            startedAt: job.started_at,
-            completedAt: job.completed_at,
+            ...timed(job, job.name),
+            steps: records(job.steps).flatMap((s) =>
+              typeof s.name === "string" ? [timed(s, s.name)] : []
+            ),
           },
         ]
       : []
@@ -57,11 +73,11 @@ function pick(values: unknown[], latest: boolean): unknown {
   return values.reduce((a, b) => (at(b) > at(a) === latest ? b : a))
 }
 
-function merge(jobs: ApiJob[]): CheckJob {
+function merge(jobs: Timed[]): CheckJob {
   const [first] = jobs
   if (first !== undefined && jobs.length === 1) {
-    const { name: _, ...job } = first
-    return job
+    const { conclusion, createdAt, startedAt, completedAt } = first
+    return { conclusion, createdAt, startedAt, completedAt }
   }
   const results = jobs.map((j) => j.conclusion)
   const times = (key: "createdAt" | "startedAt" | "completedAt") =>
@@ -89,25 +105,21 @@ function jobsNamed(name: string, jobs: ApiJob[]): ApiJob[] {
   )
 }
 
-/** The job a check ran (or, skipped, would run) in, or undefined when none can be told. */
-export function checkJob(
-  check: string,
-  ran: boolean,
-  jobs: ApiJob[],
-  byOutput: Map<string, string[]> | undefined
-): CheckJob | undefined {
+// "test (24)" -> "test": a matrix job's legs share one name.
+const baseName = (job: string) => job.replace(/ \(.*\)$/, "")
+
+/**
+ * The job a check ran in, or the step named like it, or undefined when none
+ * can be told: steps named like it in two different jobs, or a job that was
+ * skipped before its steps were listed.
+ */
+export function checkJob(check: string, jobs: ApiJob[]): CheckJob | undefined {
   const own = jobsNamed(check, jobs)
   if (own.length > 0) return merge(own)
-  const owners = byOutput?.get(check) ?? []
+  const holders = jobs.filter((j) => j.steps.some((s) => s.name === check))
+  const owners = new Set(holders.map((j) => baseName(j.name)))
   const [owner] = owners
-  if (owner === undefined || owners.length > 1) return undefined
-  const none = {
-    conclusion: null,
-    createdAt: null,
-    startedAt: null,
-    completedAt: null,
-  }
-  if (!ran) return { ...none, in: owner }
-  const shared = jobsNamed(owner, jobs)
-  return shared.length > 0 ? { ...merge(shared), in: owner } : undefined
+  if (owner === undefined || owners.size > 1) return undefined
+  const steps = holders.flatMap((j) => j.steps.filter((s) => s.name === check))
+  return { ...merge(steps), in: owner }
 }

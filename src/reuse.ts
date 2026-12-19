@@ -106,20 +106,25 @@ function records(value: unknown): Record<string, unknown>[] {
 }
 
 // "success" only when every job named like the check, or like "<check> (...)"
-// as GitHub names matrix jobs, passed; "running" when none failed and one has
-// no result yet; "none" when there is no job or one was cancelled or skipped,
-// so an older run may decide.
+// as GitHub names matrix jobs, passed, or, with no such job, every step named
+// like the check (a check run as a step of a shared job); "running" when none
+// failed and one has no result yet; "none" when there is none or one was
+// cancelled or skipped, so an older run may decide.
 export function result(
   jobs: Record<string, unknown>[],
   name: string
 ): "success" | "failed" | "running" | "none" {
-  const own = jobs.filter(
+  const jobsNamed = jobs.filter(
     (j) =>
       j.name === name ||
       (typeof j.name === "string" &&
         j.name.startsWith(`${name} (`) &&
         j.name.endsWith(")"))
   )
+  const own =
+    jobsNamed.length > 0
+      ? jobsNamed
+      : jobs.flatMap((j) => records(j.steps).filter((s) => s.name === name))
   const dropped = own.some(
     (j) => j.conclusion === "cancelled" || j.conclusion === "skipped"
   )

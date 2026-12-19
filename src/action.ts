@@ -6,8 +6,8 @@ import { hintStage, pickStage } from "./event.ts"
 import { readChanges } from "./git.ts"
 import { type Env, errorText, readRun, type Run } from "./github.ts"
 import { workflowPath } from "./job-graph.ts"
+import { type PlanOutput } from "./plan-output.ts"
 import { type Plan, plan, runAll } from "./planner.ts"
-import { report } from "./report.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { cancelRuns } from "./supersede.ts"
@@ -145,15 +145,15 @@ export function summary(result: ActionResult): string {
   return `${lines.join("\n")}\n`
 }
 
-// The decisions as one line of JSON, for report mode in the gate job. job:
-// the plan job's id, so the gate can tell which job outputs are the plan's.
-function planJson(
-  { final, plan: result, hint = [], full = false }: ActionResult,
-  job?: string
-): string {
-  return JSON.stringify({
+// The decisions for the gate, sent as one line of JSON.
+function planOutput({
+  final,
+  plan: result,
+  hint = [],
+  full = false,
+}: ActionResult): PlanOutput {
+  return {
     stage: final ? "final" : "quick",
-    job,
     hint,
     full,
     checks: result.checks.map((c) => ({
@@ -162,7 +162,7 @@ function planJson(
       reason: c.reason,
       adopt: c.adopt,
     })),
-  })
+  }
 }
 
 // The older runs whose still-running checks this run takes the results of.
@@ -170,32 +170,21 @@ export function adoptedRuns({ plan: result }: ActionResult): number[] {
   return [...new Set(result.checks.flatMap((c) => c.adopt ?? []))]
 }
 
-// A name GitHub cannot take as an output is left out, so its job runs. A
-// check named "final" only appears in an invalid config, where final is true.
-// final stays false while a check's result is still running in an older run:
-// only the gate action, which waits for it, may turn such a run green.
-export function outputs(result: ActionResult, job?: string): string {
+// A name GitHub cannot take as an output is left out, so its job runs.
+export function outputs(result: ActionResult): string {
   const lines = result.plan.checks
-    .filter(
-      (c) => OUTPUT_NAME.test(c.name) && c.name !== "final" && c.name !== "plan"
-    )
+    .filter((c) => OUTPUT_NAME.test(c.name) && c.name !== "plan")
     .map((c) => `${c.name}=${c.run}\n`)
-  const final = result.final && adoptedRuns(result).length === 0
-  return `${lines.join("")}plan=${planJson(result, job)}\nfinal=${final}\n`
+  return `${lines.join("")}plan=${JSON.stringify(planOutput(result))}\n`
 }
 
 async function main(): Promise<void> {
   const env = process.env
-  if (env.INPUT_REPORT === "true") {
-    console.log(await report(env))
-    return
-  }
   const run = readRun(env, env.GITHUB_WORKSPACE ?? process.cwd())
   const earlier = await findPassed(run)
   const result = decideRun(run, earlier?.passed)
   const text = summary(result)
-  const job = env.GITHUB_JOB
-  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result, job))
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, outputs(result))
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text)
   console.log(text)
   const ignored = ignoredText(result)
@@ -205,7 +194,7 @@ async function main(): Promise<void> {
   if (tested !== undefined) console.log(tested)
   const [cancelled, live] = await Promise.all([
     cancelRuns(env, earlier?.open ?? [], adoptedRuns(result)),
-    sendPlan(env, planJson(result, job)),
+    sendPlan(env, planOutput(result)),
   ])
   for (const line of cancelled) console.log(line)
   if (live !== undefined) console.log(live)

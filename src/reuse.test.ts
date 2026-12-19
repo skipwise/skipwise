@@ -6,7 +6,7 @@ import { dirname, join } from "node:path"
 import { test } from "node:test"
 
 import { adoptedRuns, decideRun, outputs } from "./action.ts"
-import { gate } from "./gate.ts"
+import { gate, readNeeds } from "./gate.ts"
 import { readRun } from "./github.ts"
 import { findPassed, testedLine } from "./reuse.ts"
 import { cancelRuns } from "./supersede.ts"
@@ -341,6 +341,33 @@ test("nothing is reused when it cannot be compared", async () => {
   }
 })
 
+test("checks run as steps of one job are reused one by one", async () => {
+  const style = (test: string | null, docs: string | null) => ({
+    id: 102,
+    name: "style",
+    conclusion: test === null || docs === null ? null : "failure",
+    steps: [
+      { name: "Set up job", conclusion: "success" },
+      { name: "test", conclusion: test },
+      { name: "docs", conclusion: docs },
+    ],
+  })
+  const withStyle = (r: ReturnType<typeof repo>, job: unknown): Api => ({
+    ...earlier(r),
+    jobs: [...(earlier(r).jobs ?? []).slice(0, 1), job],
+  })
+  const r = repo()
+  const failed = await passedWith(r, withStyle(r, style("success", "failure")))
+  assert.deepEqual(Object.keys(failed.passed ?? {}), ["test"])
+  const skipped = await passedWith(r, withStyle(r, style("skipped", "success")))
+  assert.deepEqual(Object.keys(skipped.passed ?? {}), ["docs"])
+  const going = await passedWith(r, {
+    ...running(r, [style("success", null)]),
+  })
+  assert.deepEqual(going.passed?.docs?.run, 11)
+  assert.equal(going.passed?.test?.run, undefined)
+})
+
 test("API errors, other events and reusePassed off read nothing", async () => {
   const r = repo()
   assert.equal((await passedWith(r, { status: 403 })).passed, undefined)
@@ -423,8 +450,7 @@ test("a check still running in an older run is adopted when its files did not ch
     ]
   )
   assert.deepEqual(adoptedRuns(result), [11])
-  assert.match(outputs(result, "plan"), /"adopt":11/)
-  assert.match(outputs(result, "plan"), /final=false\n$/)
+  assert.match(outputs(result), /"adopt":11/)
 })
 
 test("a running check is not adopted from a newer run, nor when a matrix job already failed", async () => {
@@ -493,7 +519,7 @@ test("simulation: a re-push keeps the slow matrix check running and the gate ado
     timeline.push(
       `run 12 plan: cancels ${cancelled.length} runs, keeps run ${kept.join()}`
     )
-    const plan = /^plan=(.*)$/m.exec(outputs(result, "plan"))?.[1] ?? ""
+    const plan = /^plan=(.*)$/m.exec(outputs(result))?.[1] ?? ""
     const before = fake.seen.length
     // Run 11's matrix passes after the gate's second poll.
     const planJob = api.jobs?.[0] ?? {}
@@ -506,8 +532,10 @@ test("simulation: a re-push keeps the slow matrix check running and the gate ado
         return [planJob, ...legs("success")]
       },
     })
+    const needs = { plan: { result: "success", outputs: { plan } } }
     const green = await gate(
-      { ...e, INPUT_PLAN: plan },
+      e,
+      readNeeds(JSON.stringify(needs)),
       (text) => timeline.push(`run 12 gate: ${text}`),
       1
     )

@@ -39,7 +39,6 @@ function isNameList(value: unknown): value is string[] {
 }
 
 function parseCheck(name: string, raw: unknown): Check | string {
-  if (name === "final") return `check name "final" is reserved for the gate`
   if (!isRecord(raw)) return `check "${name}" is not an object`
   const extra = Object.keys(raw).find((key) => !CHECK_KEYS.has(key))
   if (extra !== undefined) return `check "${name}" has unknown key "${extra}"`

@@ -5,7 +5,7 @@ import { type Env, githubRequest } from "./github.ts"
 
 type GraphJob = { name: string; needs: string[] }
 
-type RawJob = { id: string; name?: string; needs: string[]; if?: string }
+type RawJob = { id: string; name?: string; needs: string[] }
 
 // The dashboard's limits; past them the field is left out.
 export const MAX_JOBS = 200
@@ -80,7 +80,6 @@ function readJobs(text: string): RawJob[] {
     inNeeds = false
     const [, key, value = ""] = /^([\w-]+):(.*)$/.exec(text) ?? []
     if (key === "name") job.name = scalar(value)
-    if (key === "if") job.if = value
     if (key !== "needs") continue
     if (value.trim().startsWith("[")) job.needs = flowList(value)
     else if (/^\s*(#.*)?$/.test(value)) inNeeds = true
@@ -123,27 +122,6 @@ export function parseJobGraph(text: string): GraphJob[] {
   })
 }
 
-// For each output of the plan job (id planJob) a job's one-line `if:` reads
-// (needs.plan.outputs.x), the jobs that read it: a check that runs as a step
-// of a shared job. planJob is a job id, so it holds no regex characters.
-export function jobsByOutput(
-  text: string,
-  planJob: string
-): Map<string, string[]> {
-  const byOutput = new Map<string, string[]>()
-  const output = new RegExp(
-    String.raw`\bneeds\.${planJob}\.outputs\.([A-Za-z0-9_-]+)`,
-    "g"
-  )
-  for (const job of readJobs(text)) {
-    const names = (job.if ?? "").matchAll(output)
-    for (const output of new Set([...names].map((m) => m[1] ?? ""))) {
-      byOutput.set(output, [...(byOutput.get(output) ?? []), nameOf(job)])
-    }
-  }
-  return byOutput
-}
-
 // The running workflow's path, like ".github/workflows/ci.yml".
 export function workflowPath(env: Env): string | undefined {
   return /^[^/]+\/[^/]+\/(\.github\/workflows\/[^@]+)@/.exec(
@@ -170,31 +148,14 @@ async function workflowText(env: Env, signal: AbortSignal): Promise<string> {
   return response.text()
 }
 
-function attempt<T>(read: () => T): T | undefined {
-  try {
-    return read()
-  } catch {
-    return undefined
-  }
-}
-
-// Optional: any failure leaves the graph out of the report, and checks
-// without a job of their own untimed (also when the plan job is unknown).
+// Optional: any failure leaves the graph out of the report.
 export async function readJobGraph(
   env: Env,
-  signal: AbortSignal,
-  planJob: string | undefined
-): Promise<{
-  graph?: GraphJob[]
-  byOutput?: Map<string, string[]>
-}> {
-  const text = await workflowText(env, signal).catch(() => undefined)
-  if (text === undefined) return {}
-  return {
-    graph: attempt(() => parseJobGraph(text)),
-    byOutput:
-      planJob === undefined
-        ? undefined
-        : attempt(() => jobsByOutput(text, planJob)),
+  signal: AbortSignal
+): Promise<GraphJob[] | undefined> {
+  try {
+    return parseJobGraph(await workflowText(env, signal))
+  } catch {
+    return undefined
   }
 }

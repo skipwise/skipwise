@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { gate } from "./gate.ts"
+import { gate, readNeeds } from "./gate.ts"
 import { cancelRuns } from "./supersede.ts"
 
 // A local server plays the GitHub API: this run's (10) jobs answer from own,
@@ -60,18 +60,29 @@ const plan = (stage: string, adopt?: number) =>
     ],
   })
 
+// The gate job's needs input: the plan job, and each of bad with its result.
+const needsOf = (planText: string, bad: Record<string, string> = {}) =>
+  JSON.stringify({
+    plan: { result: "success", outputs: { plan: planText } },
+    ...Object.fromEntries(
+      Object.entries(bad).map(([id, result]) => [id, { result, outputs: {} }])
+    ),
+  })
+
 async function verdict(
   jobs: unknown[],
   planText: string,
   status = 200,
   own: unknown[] = [],
-  extra: Record<string, string> = {}
+  extra: Record<string, string> = {},
+  bad: Record<string, string> = {}
 ) {
   const gh = await fakeGitHub(jobs, status, 202, own)
   const said: [string, boolean][] = []
   try {
     const green = await gate(
-      { ...gh.env, INPUT_PLAN: planText, ...extra },
+      { ...gh.env, ...extra },
+      readNeeds(needsOf(planText, bad)),
       (text, error = false) => said.push([text, error]),
       1
     )
@@ -110,11 +121,14 @@ test("a job of this run with a failed step names it, even when cancelled", async
     steps: [{ name: "Run exit 1", conclusion: "failure" }],
   }
   const test = { ...STYLE, name: "test", steps: [] }
-  const { green, said } = await verdict([], plan("final"), 200, [
-    STYLE,
-    test,
-    gate,
-  ])
+  const { green, said } = await verdict(
+    [],
+    plan("final"),
+    200,
+    [STYLE, test, gate],
+    {},
+    { style: "cancelled", test: "cancelled" }
+  )
   assert.equal(green, false)
   assert.deepEqual(said, [
     ['style failed at step Run echo "lint fails"; sleep 45; exit 1', true],
@@ -122,16 +136,17 @@ test("a job of this run with a failed step names it, even when cancelled", async
 })
 
 // The gate on attempt 2 of run 10, after attempt 1's jobs before.
-async function retried(own: unknown[], before: unknown[]) {
+async function retried(
+  own: unknown[],
+  before: unknown[],
+  bad: Record<string, string> = {}
+) {
   const gh = await fakeGitHub([], 200, 202, own, before)
   const said: [string, boolean][] = []
   try {
-    const env = {
-      ...gh.env,
-      GITHUB_RUN_ATTEMPT: "2",
-      INPUT_PLAN: plan("final"),
-    }
-    const green = await gate(env, (text, error = false) =>
+    const env = { ...gh.env, GITHUB_RUN_ATTEMPT: "2" }
+    const needs = readNeeds(needsOf(plan("final"), bad))
+    const green = await gate(env, needs, (text, error = false) =>
       said.push([text, error])
     )
     return { green, said }
@@ -154,7 +169,9 @@ test("a retry that passes is green and names the step that failed before", async
 })
 
 test("a job that fails on the retry too failed twice", async () => {
-  const { green, said } = await retried([STYLE], [STYLE])
+  const { green, said } = await retried([STYLE], [STYLE], {
+    style: "cancelled",
+  })
   assert.equal(green, false)
   assert.deepEqual(said, [
     [
@@ -164,11 +181,42 @@ test("a job that fails on the retry too failed twice", async () => {
   ])
 })
 
-test("a failed or cancelled job without a failed step keeps the gate red", async () => {
+test("a failed or cancelled need without a failed step keeps the gate red", async () => {
   const cancelled = { ...STYLE, steps: [] }
-  const { green, said } = await verdict([], plan("final"), 200, [cancelled])
+  const { green, said } = await verdict(
+    [],
+    plan("final"),
+    200,
+    [cancelled],
+    {},
+    { style: "cancelled", build: "failure" }
+  )
   assert.equal(green, false)
-  assert.deepEqual(said, [["A check failed or was cancelled.", true]])
+  assert.deepEqual(said, [["style, build failed or was cancelled.", true]])
+})
+
+test("needs decide: red without the jobs API, green past a step allowed to fail", async () => {
+  const unread = await verdict(
+    [],
+    plan("final"),
+    403,
+    [],
+    {},
+    {
+      test: "failure",
+    }
+  )
+  assert.equal(unread.green, false)
+  assert.deepEqual(unread.said, [["test failed or was cancelled.", true]])
+  const allowed = {
+    name: "lint",
+    status: "completed",
+    conclusion: "success",
+    steps: [{ name: "Run optional audit", conclusion: "failure" }],
+  }
+  const passed = await verdict([], plan("final"), 200, [allowed])
+  assert.equal(passed.green, true)
+  assert.deepEqual(passed.said, [["Every check ran and passed.", false]])
 })
 
 test("a check that failed or was cancelled in the older run turns the gate red", async () => {
@@ -217,7 +265,12 @@ test("a passed +full quick run starts the full run and stays red", async () => {
     JSON.stringify({ repository: { default_branch: "main" } })
   )
   const pr = { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath }
-  const full = JSON.stringify({ stage: "quick", full: true, checks: [] })
+  const full = JSON.stringify({
+    stage: "quick",
+    hint: [],
+    full: true,
+    checks: [],
+  })
   const started = await verdict([], full, 200, [], pr)
   assert.equal(started.green, false)
   assert.ok(
@@ -260,7 +313,8 @@ test("a passed +full quick run starts the full run and stays red", async () => {
     full,
     200,
     [{ name: "lint", status: "completed", conclusion: "failure" }],
-    pr
+    pr,
+    { lint: "failure" }
   )
   assert.equal(
     failed.seen.some((u) => u.includes("dispatches")),
@@ -268,10 +322,20 @@ test("a passed +full quick run starts the full run and stays red", async () => {
   )
 })
 
-test("no plan, a malformed plan or a run unreadable three times in a row is red", async () => {
+test("no needs, no plan, a malformed plan or a run unreadable three times in a row is red", async () => {
   for (const text of ["", "{}", plan("final").replace('"lint"', "1")]) {
-    assert.equal((await verdict([], text)).green, false, text)
+    const { green, said } = await verdict([], text)
+    assert.equal(green, false, text)
+    assert.match(said.at(-1)?.[0] ?? "", /^No answer from Skipwise/)
   }
+  for (const needs of ["", "[]", '{"plan":1}']) {
+    assert.equal(readNeeds(needs), undefined, needs)
+  }
+  const said: string[] = []
+  assert.equal(await gate({}, undefined, (text) => said.push(text)), false)
+  assert.deepEqual(said, [
+    "The gate step needs the input `needs: ${{ toJSON(needs) }}`.",
+  ])
   const unread = await verdict([], plan("final", 11), 403)
   assert.equal(unread.seen.filter((u) => u.includes("/runs/11/")).length, 3)
   assert.deepEqual(unread.said.at(-1), [

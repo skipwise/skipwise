@@ -2,17 +2,11 @@ name: Skipwise
 description: Decide which CI checks a change needs; unsure means run everything.
 author: skipwise
 inputs:
-  report:
-    description: '"true" in the gate job: send this run to the Skipwise dashboard instead of planning.'
-    default: "false"
-  plan:
-    description: Report mode. The plan job's plan output.
-    default: ""
   endpoint:
-    description: Report mode. Where to send the run; https on skipwise.dev or a subdomain (http only for localhost tests), else nothing is sent.
+    description: Where the live view of the plan goes, only with the id-token write permission; https on skipwise.dev or a subdomain (http only for localhost tests), else nothing is sent.
     default: https://skipwise.dev
   token:
-    description: Reads this run's job timings (report mode) or, with reusePassed, earlier runs of the pull request; never sent anywhere.
+    description: With reusePassed, reads earlier runs of the pull request and cancels older ones; never sent anywhere.
     default: ${{ github.token }}
 branding:
   icon: fast-forward

@@ -1,12 +1,15 @@
 name: Skipwise gate
-description: Green only after a full run whose checks all passed, waiting for any check that is still running in an older run of the pull request.
+description: Green only after a full run whose checks all passed, waiting for any check that is still running in an older run of the pull request; reports the run to the dashboard.
 author: skipwise
 inputs:
-  plan:
-    description: The plan job's plan output.
+  needs:
+    description: "The gate job's needs, as `${{ toJSON(needs) }}`: every job's result, and the plan job's plan output."
     default: ""
+  endpoint:
+    description: Where the run is reported, only with the id-token write permission; https on skipwise.dev or a subdomain (http only for localhost tests), else nothing is sent.
+    default: https://skipwise.dev
   token:
-    description: Reads the jobs of older runs this run waits for; needs actions read. Never sent anywhere else.
+    description: Reads this run's jobs (failed steps, job times) and those of older runs this run waits for; needs actions read. Never sent anywhere else.
     default: ${{ github.token }}
 branding:
   icon: check-circle

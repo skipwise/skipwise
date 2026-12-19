@@ -9,8 +9,7 @@ on:
 
 jobs:
   # 1. Skipwise decides: one output per check, "true" (run) or "false" (skip),
-  #    and "final", "true" when every check runs (or, with skipOnFinal, a pull
-  #    request skipped only by paths).
+  #    and "plan", the decisions for the gate.
   # No workflow-level `concurrency: cancel-in-progress`: with
   # "reusePassed": true the plan cancels older runs of the pull request
   # itself, and keeps the ones still running a check this push needs.
@@ -20,11 +19,11 @@ jobs:
     # (actions: write to cancel older runs).
     permissions: { contents: read, actions: write, pull-requests: read }
     outputs:
-      final: ${{ steps.skipwise.outputs.final }}
       plan: ${{ steps.skipwise.outputs.plan }}
       build: ${{ steps.skipwise.outputs.build }}
       test: ${{ steps.skipwise.outputs.test }}
-      style: ${{ steps.skipwise.outputs.style }}
+      lint: ${{ steps.skipwise.outputs.lint }}
+      format: ${{ steps.skipwise.outputs.format }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: skipwise
@@ -54,15 +53,22 @@ jobs:
       # - if: ${{ failure() }}
       #   uses: skipwise/skipwise/stop@v1
 
+  # Several checks in one job: each is a step named like its check, with its
+  # own `if:`, and the job runs when any of them is on.
   style:
     needs: plan
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.style != 'false' }}
+    if: ${{ !cancelled() && !failure() && (needs.plan.outputs.lint != 'false' || needs.plan.outputs.format != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: echo "your linter here"
+      - name: lint
+        if: ${{ !cancelled() && needs.plan.outputs.lint != 'false' }}
+        run: echo "your linter here"
+      - name: format
+        if: ${{ !cancelled() && needs.plan.outputs.format != 'false' }}
+        run: echo "your format check here"
 
-  # 3. The gate: red if any job that ran failed or was cancelled, or if the
+  # 3. The gate: red if any job it needs failed or was cancelled, or if the
   #    run was quick; green otherwise. Make this the one required check if
   #    your plan allows it.
   gate:
@@ -76,14 +82,10 @@ jobs:
     timeout-minutes: 30
     # actions: write starts the full run after a passed "+full" quick run
     # (with examples/skipwise-after.yml); read is enough without it.
-    permissions: { actions: write }
+    # Add id-token: write to report each run to the Skipwise dashboard;
+    # without it (and on Dependabot and fork runs) nothing is sent.
+    permissions: { actions: write, contents: read }
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
-      # Green only after a full run whose checks all passed: a quick run, or
-      # no answer from Skipwise, keeps the gate red. It runs after a failure
-      # too, to name the failed step ("test failed at step Run npm test").
-      - if: always()
-        uses: skipwise/skipwise/gate@v1
+      - uses: skipwise/skipwise/gate@v1
         with:
-          plan: ${{ needs.plan.outputs.plan }}
+          needs: ${{ toJSON(needs) }}

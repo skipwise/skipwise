@@ -34,13 +34,13 @@ jobs:
 
   # Skipwise from this repo (uses: ./), set up the way the README describes:
   # one output per check in .skipwise.json, "true" (run) or "false" (skip),
-  # and "final", "true" when every check runs.
+  # and "plan", the decisions for the gate.
   plan:
     if: github.event_name != 'schedule' && github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      final: ${{ steps.skipwise.outputs.final }}
+      plan: ${{ steps.skipwise.outputs.plan }}
       deps: ${{ steps.skipwise.outputs.deps }}
       typecheck: ${{ steps.skipwise.outputs.typecheck }}
       lint: ${{ steps.skipwise.outputs.lint }}
@@ -149,23 +149,20 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm test
 
-  # The gate: red if any job that ran failed or was cancelled (the Dependabot
-  # guard included), or if the run was quick; green otherwise.
+  # The gate step from this repo (uses: ./gate): red if any job it needs
+  # failed or was cancelled (the Dependabot guard included), if the run was
+  # quick, or if plan did not run; green otherwise.
   gate:
     needs: [dependabot, plan, deps, typecheck, lint, knip, format, test]
     if: ${{ always() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: { actions: read, contents: read }
     steps:
-      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
-      # Green only after a full run: a quick run, or no answer from Skipwise,
-      # keeps the gate red.
-      - if: ${{ needs.plan.outputs.final != 'true' }}
-        run: |
-          echo "::error::No full run yet: push once without a Skipwise-Run line (or Skipwise gave no answer) before merge."
-          exit 1
-      - run: echo "Every check ran and passed."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./gate
+        with:
+          needs: ${{ toJSON(needs) }}
 
   advisories:
     name: Weekly advisory sweep
