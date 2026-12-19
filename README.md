@@ -300,11 +300,17 @@ test:
       uses: skipwise/skipwise/stop@v1
 ```
 
-- **Quick runs only.** The step works out the stage the same way the plan
-  job does, from the event and the head commit message (one GitHub API
-  read, no git). On a quick run it cancels the rest of this workflow run.
-  On a final run it does nothing and says so in the log, so a full run
-  always finishes and you see every failure before merge.
+- **Quick runs only, by default.** The step works out the stage the same
+  way the plan job does, from the event and the head commit message (one
+  GitHub API read, no git). On a quick run it cancels the rest of this
+  workflow run. On a final run it does nothing and says so in the log, so a
+  full run always finishes and you see every failure before merge.
+- **Full runs too, with `"stopOnFinal": true`** next to `checks`. Every
+  run, pushes to `main` and the merge queue included, stops after the first
+  failed job, so a slow check doesn't keep a runner busy on a run that is
+  already red. You see the first failure, not all of them. In a matrix, one
+  failed leg cancels the other legs too. Any value other than `true` or
+  `false` makes the config invalid, and every check runs.
 - **No inputs.** It needs `actions/checkout` earlier in the job (it reads
   `.skipwise.json`) and the job's token with `actions: write` (to cancel)
   and `contents: read` (to read the head commit). Setting `permissions:` on

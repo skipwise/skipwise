@@ -1,5 +1,5 @@
 name: Skipwise stop
-description: After a failed job on a quick run, cancel the rest of the workflow run; a full run always finishes.
+description: After a failed job on a quick run, cancel the rest of the workflow run; a full run finishes unless .skipwise.json turns on stopOnFinal.
 author: skipwise
 inputs:
   token:

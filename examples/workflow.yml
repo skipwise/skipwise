@@ -47,9 +47,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "your tests here"
-      # Optional, quick runs only: when this job fails, cancel the rest of
-      # the run. Needs `permissions: { actions: write, contents: read }` on
-      # this job. See "Stop early" in the README.
+      # Optional, quick runs only (full runs too with "stopOnFinal"): when
+      # this job fails, cancel the rest of the run. Needs
+      # `permissions: { actions: write, contents: read }` on this job. See
+      # "Stop early" in the README.
       # - if: ${{ failure() }}
       #   uses: skipwise/skipwise/stop@v1
 

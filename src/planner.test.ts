@@ -364,6 +364,9 @@ test("reusePassed: off, rule files, always checks or bad input reuse nothing", (
     plan({ ...quick(["docs/a.md"]), config: { ...CONFIG, reusePassed: 1 } }),
     /reusePassed must be true or false/
   )
+})
+
+test("stopOnFinal: a bad value makes the config invalid", () => {
   assertAllRun(
     plan({
       ...quick(["docs/a.md"]),
