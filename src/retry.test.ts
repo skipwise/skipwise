@@ -1,8 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { test } from "node:test"
 
 import { parseConfig } from "./config.ts"
@@ -28,16 +25,18 @@ const FLAKY = job("test", "cancelled", [
 ])
 
 type Fake = {
+  runs?: Record<string, unknown>[]
   attempts?: unknown[][]
   config?: unknown
   head?: string
   rerunStatus?: number
 }
 
-// A local server plays the GitHub API: run 42's attempts answer with their
-// jobs (attempt 1 first), .skipwise.json at HEAD with config, the fix branch
+// A local server plays the GitHub API: run 42 answers with runs in turn (the
+// last one from then on), its attempts with their jobs (attempt 1 first), .skipwise.json at HEAD with config, the fix branch
 // with head, and the re-run call with rerunStatus.
 async function fakeGitHub({
+  runs = [],
   attempts = [],
   config = { retryOnce: true, checks: { test: { always: true } } },
   head = HEAD,
@@ -47,6 +46,10 @@ async function fakeGitHub({
   const server = createServer((req, res) => {
     const url = req.url ?? ""
     seen.push(`${req.method} ${url}`)
+    if (url === "/repos/acme/app/actions/runs/42") {
+      res.end(JSON.stringify(runs.length > 1 ? runs.shift() : runs[0]))
+      return
+    }
     const attempt = /\/actions\/runs\/42\/attempts\/(\d+)\/jobs/.exec(url)
     if (attempt !== null) {
       res.end(JSON.stringify({ jobs: attempts[Number(attempt[1]) - 1] }))
@@ -70,36 +73,48 @@ async function fakeGitHub({
   return { seen, base: `http://127.0.0.1:${port}`, close: () => server.close() }
 }
 
+const ENDED = {
+  id: 42,
+  status: "completed",
+  run_attempt: 1,
+  conclusion: "failure",
+  head_sha: HEAD,
+  head_branch: "fix",
+  head_repository: { full_name: "acme/app" },
+}
+
 const RERUN = "POST /repos/acme/app/actions/runs/42/rerun-failed-jobs"
 
-// Every outcome the step reported for a finished run 42 of branch fix, and
-// the requests it made.
+const RUN = "GET /repos/acme/app/actions/runs/42"
+
+// Every outcome the step reported for run 42 of branch fix once it ended,
+// and the requests it made.
 async function said(
   fake: Fake = {},
-  run: Record<string, unknown> = {}
+  run: Record<string, unknown> = {},
+  id = "42"
 ): Promise<{ outcomes: Outcome[]; seen: string[] }> {
   const attempts = fake.attempts ?? [[]]
-  const gh = await fakeGitHub({ ...fake, attempts })
+  const ended = {
+    id: 42,
+    status: "completed",
+    run_attempt: attempts.length,
+    conclusion: "cancelled",
+    head_sha: HEAD,
+    head_branch: "fix",
+    head_repository: { full_name: "acme/app" },
+    ...run,
+  }
+  const gh = await fakeGitHub({ runs: [ended], ...fake, attempts })
   try {
-    const eventPath = join(mkdtempSync(join(tmpdir(), "skipwise-")), "e.json")
-    const workflowRun = {
-      id: 42,
-      run_attempt: attempts.length,
-      conclusion: "cancelled",
-      head_sha: HEAD,
-      head_branch: "fix",
-      head_repository: { full_name: "acme/app" },
-      ...run,
-    }
-    writeFileSync(eventPath, JSON.stringify({ workflow_run: workflowRun }))
     const env = {
       GITHUB_API_URL: gh.base,
       GITHUB_REPOSITORY: "acme/app",
-      GITHUB_EVENT_PATH: eventPath,
+      INPUT_RUN: id,
       INPUT_TOKEN: "gh-token",
     }
     const outcomes: Outcome[] = []
-    await retry(env, (o) => outcomes.push(o))
+    await retry(env, (o) => outcomes.push(o), 0)
     return { outcomes, seen: gh.seen }
   } finally {
     gh.close()
@@ -208,7 +223,23 @@ test("a passing run, or one from a fork, reads nothing", async () => {
   ])
   const fork = await said({}, { head_repository: { full_name: "other/app" } })
   assert.match(fork.outcomes[0]?.text ?? "", /not retried, it is from a fork/)
-  assert.deepEqual([...passed.seen, ...fork.seen], [])
+  assert.deepEqual([...passed.seen, ...fork.seen], [RUN, RUN])
+})
+
+test("it waits for the run the gate passed in to end", async () => {
+  const { outcomes, seen } = await said({
+    runs: [{ status: "in_progress" }, { ...ENDED }],
+    attempts: [[FLAKY, GATE]],
+  })
+  assert.match(outcomes[0]?.text ?? "", /Retrying once/)
+  assert.deepEqual(seen.slice(0, 2), [RUN, RUN])
+  assert.equal(seen.at(-1), RERUN)
+})
+
+test("a run id that is not one is a warning and reads nothing", async () => {
+  const { outcomes, seen } = await said({}, {}, "42; x")
+  assert.equal(outcomes[0]?.warning, true)
+  assert.deepEqual(seen, [])
 })
 
 test("a refused token is a warning with the permissions to add", async () => {

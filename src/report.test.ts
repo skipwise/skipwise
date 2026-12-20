@@ -12,6 +12,7 @@ const PLAN: PlanOutput = {
   stage: "quick",
   hint: ["types"],
   full: false,
+  retry: false,
   checks: [
     { name: "types", decision: "run", reason: "src/a.ts changed" },
     { name: "e2e", decision: "skip", reason: "not in the agent hint" },
@@ -218,6 +219,7 @@ test("reasons that could name files or commit text are replaced", async () => {
     stage: "final",
     hint: [],
     full: false,
+    retry: false,
     checks: reasons.map(([reason], i) => ({
       name: `c${i}`,
       decision: "run",

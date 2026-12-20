@@ -439,3 +439,91 @@ test("a planned check that skipped, or has no job or step, keeps the gate red", 
     gh.close()
   }
 })
+
+const DISPATCH =
+  "POST /repos/acme/app/actions/workflows/skipwise-after.yml/dispatches"
+
+// The gate of a run where style failed at a step, with retryOnce on unless
+// retry is false, on attempt 2 when before (attempt 1's jobs) is given.
+async function retryGate(
+  own: unknown[],
+  {
+    retry = true,
+    fork = false,
+    before = undefined as unknown[] | undefined,
+  } = {}
+) {
+  const eventPath = join(mkdtempSync(join(tmpdir(), "gate-")), "event.json")
+  const head = { ref: "fix", repo: { id: fork ? 2 : 1 } }
+  writeFileSync(
+    eventPath,
+    JSON.stringify({
+      repository: { id: 1, default_branch: "main" },
+      pull_request: { number: 5, head },
+    })
+  )
+  const gh = await fakeGitHub([], 200, 202, own, before)
+  const said: [string, boolean][] = []
+  try {
+    const env = {
+      ...gh.env,
+      GITHUB_EVENT_PATH: eventPath,
+      GITHUB_RUN_ATTEMPT: before === undefined ? "1" : "2",
+    }
+    const planText = JSON.stringify({
+      stage: "final",
+      hint: [],
+      retry,
+      checks: [],
+    })
+    const needs = readNeeds(needsOf(planText, { style: "cancelled" }))
+    const green = await gate(env, needs, (text, error = false) =>
+      said.push([text, error])
+    )
+    return { green, said, seen: gh.seen, bodies: gh.bodies }
+  } finally {
+    gh.close()
+  }
+}
+
+test("a failed check with retryOnce on starts the retry and stays red", async () => {
+  const { green, said, seen, bodies } = await retryGate([STYLE])
+  assert.equal(green, false)
+  assert.ok(seen.includes(DISPATCH))
+  assert.deepEqual(JSON.parse(bodies.join("")), {
+    ref: "main",
+    inputs: { run: "10", mode: "retry" },
+  })
+  assert.deepEqual(said.at(-1), [
+    "retryOnce is on, so Skipwise started the retry: skipwise-after.yml re-runs the failed jobs once this run ends.",
+    false,
+  ])
+})
+
+test("no retry is started when retryOnce is off or no check really failed", async () => {
+  const off = await retryGate([STYLE], { retry: false })
+  const byHand = await retryGate([{ ...STYLE, steps: [] }])
+  const passed = await verdict(
+    [],
+    JSON.stringify({ stage: "final", hint: [], retry: true, checks: [] })
+  )
+  for (const { seen } of [off, byHand, passed]) {
+    assert.equal(seen.includes(DISPATCH), false)
+  }
+  assert.equal(passed.green, true)
+})
+
+test("a run whose attempt before failed a check is not retried twice", async () => {
+  const { said, seen } = await retryGate([STYLE], { before: [STYLE] })
+  assert.equal(seen.includes(DISPATCH), false)
+  assert.match(said.at(-1)?.[0] ?? "", /failed twice/)
+})
+
+test("a fork's pull request starts no retry and says so", async () => {
+  const { said, seen } = await retryGate([STYLE], { fork: true })
+  assert.equal(seen.includes(DISPATCH), false)
+  assert.deepEqual(said.at(-1), [
+    "Not retried: this pull request is from a fork.",
+    false,
+  ])
+})
