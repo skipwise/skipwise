@@ -239,6 +239,46 @@ test("reasons that could name files or commit text are replaced", async () => {
   }
 })
 
+test("an item check sends its counts, never its item names", async () => {
+  const fake = await fakeServer()
+  const plan: PlanOutput = {
+    stage: "quick",
+    hint: [],
+    full: false,
+    retry: false,
+    checks: [
+      { name: "types", decision: "run", reason: "marked always" },
+      {
+        name: "pages",
+        decision: "run",
+        reason: "marked always",
+        items: [
+          { name: "pages/a", decision: "run", reason: "marked always" },
+          { name: "pages/b", decision: "run", reason: "marked always" },
+          {
+            name: "pages/c",
+            decision: "skip",
+            reason: "not in the agent hint",
+          },
+        ],
+        itemsTotal: 40,
+        itemsSkipped: 37,
+      },
+    ],
+  }
+  try {
+    await report(env(fake.base), plan)
+    const post = fake.seen.find((r) => r.url === "/api/v1/runs")?.body ?? "{}"
+    assert.deepEqual(
+      JSON.parse(post).checks.map((c: Record<string, unknown>) => c.items),
+      [undefined, { total: 40, run: 2 }]
+    )
+    assert.doesNotMatch(post, /pages\/a/)
+  } finally {
+    fake.close()
+  }
+})
+
 test("the job graph is sent from the checkout, else from the contents API", async () => {
   const fake = await fakeServer()
   const workspace = mkdtempSync(join(tmpdir(), "skipwise-"))

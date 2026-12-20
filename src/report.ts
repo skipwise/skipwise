@@ -68,14 +68,27 @@ const sendable = (name: string) =>
 export function safePlan(plan: PlanOutput): {
   stage: string
   hint: string[]
-  checks: { name: string; decision: string; reason: string }[]
+  checks: {
+    name: string
+    decision: string
+    reason: string
+    items?: { total: number; run: number }
+  }[]
 } {
   const kept = plan.checks.filter((c) => sendable(c.name))
   const names = new Set(kept.map((c) => c.name))
-  const checks = kept.map(({ name, decision, reason }) => ({
+  const checks = kept.map(({ name, decision, reason, items, itemsTotal }) => ({
     name,
     decision,
     reason: safeReason(reason, names),
+    // An item check's counts: every item, and how many of them ran.
+    ...(items &&
+      itemsTotal !== undefined && {
+        items: {
+          total: itemsTotal,
+          run: items.filter((i) => i.decision === "run").length,
+        },
+      }),
   }))
   // The hint is commit-message text, so only the check names in it are kept.
   const hint = [...new Set(plan.hint.filter((h) => names.has(h)))]

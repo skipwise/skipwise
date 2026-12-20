@@ -690,7 +690,8 @@ gate:
   `permissions: { id-token: write }`, the plan step sends its decisions
   right after deciding, so the dashboard's live view shows which checks are
   up next and which are skipped, and why. It sends the run's id and
-  attempt, the stage, and per check its name, decision and fixed reason,
+  attempt, the stage, and per check its name, decision and fixed reason
+  (an item check also its item count and how many ran, never item names),
   nothing else. Without that permission nothing is sent. It is best effort:
   any error, or no answer within 5 seconds, is one plain log line and the
   plan is unchanged.
