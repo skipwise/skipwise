@@ -52,12 +52,12 @@ default (`contents: read`), add only what the features you use need;
 setting `permissions:` on a job replaces the defaults, so list
 `contents: read` too.
 
-| Job              | Needs                                                                                                                                                                                                                                                 |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plan`           | `contents: read`; with `reusePassed`: `actions: write` (cancel older runs), `pull-requests: read`; for the dashboard's live view: `id-token: write`                                                                                                   |
-| `gate`           | `actions: read` (name the failed step, wait for [kept work](#keep-work-when-the-agent-pushes-again)); `actions: write` with [`+full`](#full-run-on-request-optional); `id-token: write` and `contents: read` for the [dashboard](#dashboard-optional) |
-| a check job      | nothing (the items step too); `actions: write` and `contents: read` with the [stop step](#stop-early-optional)                                                                                                                                        |
-| `skipwise-after` | `actions: write`, `contents: read`, `pull-requests: read` (in the example)                                                                                                                                                                            |
+| Job              | Needs                                                                                                                                                                                                                                                                                                     |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plan`           | `contents: read`; with `reusePassed`: `actions: write` (cancel older runs), `pull-requests: read`; for the dashboard's live view: `id-token: write`                                                                                                                                                       |
+| `gate`           | `actions: read` (name the failed step, wait for [kept work](#keep-work-when-the-agent-pushes-again)); `actions: write` with [`+full`](#full-run-on-request-optional) or [`retryOnce`](#retry-a-failed-job-once-optional); `id-token: write` and `contents: read` for the [dashboard](#dashboard-optional) |
+| a check job      | nothing (the items step too); `actions: write` and `contents: read` with the [stop step](#stop-early-optional)                                                                                                                                                                                            |
+| `skipwise-after` | `actions: write`, `contents: read`, `pull-requests: read` (in the example)                                                                                                                                                                                                                                |
 
 Without `actions: read` the gate still decides from `needs`; it only can't
 name the failed step, or confirm that a check without a job of its own (a
@@ -591,7 +591,8 @@ Re-running the whole run repeats every job. Add `"retryOnce": true` next to
 ```
 
 For example: `test` fails at `Run npm test`, and the stop step cancels
-`style`. When the run ends, the helper re-runs `test`, `style` and the gate
+`style`. The gate sees the failed step and starts the helper; when the run
+ends, the helper re-runs `test`, `style` and the gate
 as attempt 2 of the same run; `plan` and the jobs that passed keep their
 results. `test` passes, and the gate on the pull request turns green.
 
@@ -601,8 +602,11 @@ results. `test` passes, and the gate on the pull request turns green.
   or, still red, `test failed twice at step Run npm test`. The dashboard
   report sends the run's attempt.
 - **Only when a step really failed**, in a job other than the gate, or
-  GitHub failed the job itself (a lost runner, a timeout). A run someone
-  cancelled, or a quick run that is red only at the gate, is not retried.
+  GitHub failed the job itself (a lost runner, a timeout), also when the
+  stop step then cancelled the run: the gate still runs (`if: always()`),
+  sees it and starts the retry. Not retried: a run someone cancelled, a
+  quick run that is red only at the gate, and a run whose plan job or gate
+  job was lost or cancelled (the gate starts the retry).
 - **Once.** A run with a failed check on an earlier attempt is never
   retried again. A `+full` re-run that fails still gets its one retry.
 - **Never on stale code.** Nothing is retried when the branch has a newer
@@ -616,15 +620,16 @@ results. `test` passes, and the gate on the pull request turns green.
 
 Setup, once: copy [`examples/skipwise-after.yml`](examples/skipwise-after.yml)
 to `.github/workflows/` and merge it to the default branch (the same helper
-as [`+full`](#full-run-on-request-optional)). GitHub can re-run failed jobs
-only once a run has ended, so the helper starts on `workflow_run` when your
-CI workflow completes; set `workflows:` to its `name:`. Its step,
+as [`+full`](#full-run-on-request-optional)), and give the gate job
+`permissions: { actions: write }` to start it. The gate starts the helper
+(input `mode: retry`) only when a check failed and `retryOnce` is on, so a
+passing run starts no helper run. GitHub can re-run failed jobs only once a
+run has ended, so the helper waits for it. Its step,
 `skipwise/skipwise/retry@v1`, reads the run's jobs and `.skipwise.json` at
 its head commit and asks for the re-run with the job's token
 (`permissions: { actions: write, contents: read }`, already in the
-example). Without `retryOnce` it only says why it retried nothing. Keep the
-gate step's default name (`Run skipwise/skipwise/gate@...`): the helper
-tells the gate job apart by it.
+example). Keep the gate step's default name (`Run skipwise/skipwise/gate@...`):
+the gate and the helper tell the gate job apart by it.
 
 ## Dashboard (optional)
 

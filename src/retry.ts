@@ -1,6 +1,7 @@
-import { appendFileSync, readFileSync } from "node:fs"
+import { appendFileSync } from "node:fs"
 
 import { CONFIG_FILE, isRecord, parseConfig } from "./config.ts"
+import { endedRun } from "./full.ts"
 import { checkFailed, failedStep } from "./gate.ts"
 import { type Env, errorText, GitHubError, githubRequest } from "./github.ts"
 import { runJobs } from "./reuse.ts"
@@ -11,7 +12,7 @@ const TIMEOUT_MS = 10_000
 // not tell or could not ask for the retry.
 export type Outcome = { text: string; warning: boolean }
 
-// The finished run a workflow_run event is about.
+// The finished run the gate passed in.
 type Finished = {
   id: number
   attempt: number
@@ -21,8 +22,7 @@ type Finished = {
   repo: string
 }
 
-function readFinished(event: unknown): Finished | undefined {
-  const run = isRecord(event) ? event.workflow_run : undefined
+function readFinished(run: unknown): Finished | undefined {
   if (!isRecord(run) || !isRecord(run.head_repository)) return undefined
   const { id, run_attempt, conclusion, head_sha, head_branch } = run
   const repo = run.head_repository.full_name
@@ -102,19 +102,24 @@ async function decide(
 
 // Re-runs the failed and cancelled jobs of the finished run once, when
 // retryOnce is on, a check really failed, no earlier attempt failed and no
-// newer commit was pushed. Never throws: anything unsure is a warning, and
+// newer commit was pushed. It waits for the run (its id from the gate, the
+// run input) to end first. Never throws: anything unsure is a warning, and
 // nothing is retried.
 export async function retry(
   env: Env,
-  say: (outcome: Outcome) => void
+  say: (outcome: Outcome) => void,
+  pollMs?: number
 ): Promise<void> {
   try {
-    const run = readFinished(
-      JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"))
-    )
+    const id = env.INPUT_RUN ?? ""
+    if (!/^\d+$/.test(id)) {
+      say({ text: `Not retried: "${id}" is not a run id.`, warning: true })
+      return
+    }
+    const run = readFinished(await endedRun(env, id, pollMs))
     if (run === undefined) {
       say({
-        text: "Not retried: this step runs on a workflow_run event.",
+        text: `Not retried: run ${id} did not end in time, or GitHub did not say what it ran on.`,
         warning: true,
       })
       return

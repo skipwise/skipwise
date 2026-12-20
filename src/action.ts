@@ -16,8 +16,8 @@ import {
   runGroups,
 } from "./items.ts"
 import { jobOutputs, workflowPath } from "./job-graph.ts"
-import { type PlanOutput } from "./plan-output.ts"
-import { NOT_CHANGED, type Plan, plan, runAll, unchanged } from "./planner.ts"
+import { planOutput } from "./plan-output.ts"
+import { NOT_CHANGED, type Plan, plan, runAll } from "./planner.ts"
 import { ignoredText, summary } from "./summary.ts"
 import { sendPlan } from "./live-plan.ts"
 import { findPassed, testedLine } from "./reuse.ts"
@@ -35,7 +35,7 @@ const LOCAL_WORKFLOW =
 // each declared var's value, and the line's key=value words not used. items:
 // per item check, its item folders; groups: per item check that runs, its
 // items to run here, perJob to a group; notes: lines for the summary about
-// how the items run.
+// how the items run. retry: retryOnce is on, so the gate starts the retry.
 export type ActionResult = {
   why: string
   final: boolean
@@ -46,6 +46,7 @@ export type ActionResult = {
   items?: Map<string, string[]>
   groups?: Record<string, string[]>
   notes?: string[]
+  retry?: boolean
 }
 
 // The workflow file that runs Skipwise (from GITHUB_WORKFLOW_REF) and every
@@ -171,6 +172,7 @@ export function decideRun(
       items: listed,
       groups,
       notes: itemNotes(groups, config.checks, everyItem),
+      retry: config.retryOnce,
     }
   } catch (error) {
     const names = config.checks.map((c) => c.name)
@@ -196,39 +198,8 @@ export function decideRun(
       notes:
         groups &&
         itemNotes(groups, config.checks, !scoped && (listed?.size ?? 0) > 0),
+      retry: config.retryOnce,
     }
-  }
-}
-
-const unit = ({ name, run, reason, adopt }: Plan["checks"][number]) => ({
-  name,
-  decision: run ? ("run" as const) : ("skip" as const),
-  reason,
-  adopt,
-})
-
-// The decisions for the gate, sent as one line of JSON. Items skipped as
-// unchanged are left out (an item not listed is not planned), counted instead.
-function planOutput({
-  final,
-  plan: result,
-  hint = [],
-  full = false,
-}: ActionResult): PlanOutput {
-  return {
-    stage: final ? "final" : "quick",
-    hint,
-    full,
-    checks: result.checks.map((c) => {
-      if (c.items === undefined) return unit(c)
-      const items = c.items.filter((i) => !unchanged(i))
-      return {
-        ...unit(c),
-        items: items.map(unit),
-        itemsTotal: c.items.length,
-        itemsSkipped: c.items.length - items.length,
-      }
-    }),
   }
 }
 

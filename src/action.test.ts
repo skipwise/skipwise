@@ -146,6 +146,7 @@ test("outputs: true runs, empty skips, then the plan as one line of JSON", () =>
     stage: "quick",
     hint: ["docs"],
     full: false,
+    retry: false,
     checks: [
       { name: "style", decision: "skip", reason: "not in the agent hint" },
       { name: "docs", decision: "run", reason: "a.txt changed" },

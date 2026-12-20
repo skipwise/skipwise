@@ -2,6 +2,9 @@ name: Skipwise retry
 description: When a run of the CI workflow failed at a step, re-run its failed jobs once; on with retryOnce in .skipwise.json.
 author: skipwise
 inputs:
+  run:
+    description: The failed run's id, which the gate step passes in.
+    required: true
   token:
     description: Reads the finished run's jobs, .skipwise.json and the branch head, and asks for the re-run; needs actions write and contents read. Never sent anywhere else.
     default: ${{ github.token }}

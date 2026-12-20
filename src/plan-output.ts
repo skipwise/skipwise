@@ -1,4 +1,5 @@
 import { isRecord } from "./config.ts"
+import { type Plan, unchanged } from "./planner.ts"
 
 // adopt: the older run whose still-running check this one takes the result
 // of; the gate waits for it.
@@ -18,11 +19,13 @@ type PlanCheck = PlanUnit & {
 }
 
 // The plan job's `plan` output: the decisions as one line of JSON, for the
-// gate. full: a quick run whose Skipwise-Run line had "+full".
+// gate. full: a quick run whose Skipwise-Run line had "+full"; retry:
+// retryOnce is on.
 export type PlanOutput = {
   stage: "quick" | "final"
   hint: string[]
   full: boolean
+  retry: boolean
   checks: PlanCheck[]
 }
 
@@ -78,6 +81,47 @@ export function readPlan(text: string): PlanOutput | undefined {
     stage: plan.stage,
     hint: plan.hint,
     full: plan.stage === "quick" && plan.full === true,
+    retry: plan.retry === true,
     checks,
+  }
+}
+
+const unit = ({ name, run, reason, adopt }: Plan["checks"][number]) => ({
+  name,
+  decision: run ? ("run" as const) : ("skip" as const),
+  reason,
+  adopt,
+})
+
+// The decisions for the gate, sent as one line of JSON. Items skipped as
+// unchanged are left out (an item not listed is not planned), counted instead.
+export function planOutput({
+  final,
+  plan: result,
+  hint = [],
+  full = false,
+  retry = false,
+}: {
+  final: boolean
+  plan: Plan
+  hint?: string[]
+  full?: boolean
+  retry?: boolean
+}): PlanOutput {
+  return {
+    stage: final ? "final" : "quick",
+    hint,
+    full,
+    retry,
+    checks: result.checks.map((c) => {
+      if (c.items === undefined) return unit(c)
+      const items = c.items.filter((i) => !unchanged(i))
+      return {
+        ...unit(c),
+        items: items.map(unit),
+        itemsTotal: c.items.length,
+        itemsSkipped: c.items.length - items.length,
+      }
+    }),
   }
 }

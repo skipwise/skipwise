@@ -9,6 +9,7 @@ const PLAN: PlanOutput = {
   stage: "quick",
   hint: ["types"],
   full: false,
+  retry: false,
   checks: [
     { name: "types", decision: "run", reason: "src/secret-file.ts changed" },
     { name: "e2e", decision: "skip", reason: "not in the agent hint" },

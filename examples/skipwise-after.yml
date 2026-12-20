@@ -1,32 +1,26 @@
 # Copy to .github/workflows/skipwise-after.yml and merge it to the default
-# branch. Skipwise's helper: after a passed "+full" quick run, the gate
-# starts it, and it re-runs that run as the full run. With "retryOnce": true,
-# it also re-runs the failed jobs of a CI run once when a step failed.
+# branch. Skipwise's helper; only the gate starts it: after a passed "+full"
+# quick run, it re-runs that run as the full run; with "retryOnce": true,
+# after a failed step, it re-runs the run's failed jobs once.
 name: Skipwise after
 
 on:
-  # The name of the workflow that runs Skipwise (`name:` in ci.yml).
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
   workflow_dispatch:
     inputs:
       run: { required: true }
+      mode: { default: full }
 
 permissions: { actions: write, contents: read, pull-requests: read }
 
 jobs:
   after:
-    # Only a CI run that failed or was cancelled may need a retry.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'failure' ||
-      github.event.workflow_run.conclusion == 'cancelled'
     runs-on: ubuntu-latest
     steps:
-      - if: github.event_name == 'workflow_dispatch'
+      - if: inputs.mode == 'full'
         uses: skipwise/skipwise/full@v1
         with:
           run: ${{ inputs.run }}
-      - if: github.event_name == 'workflow_run'
+      - if: inputs.mode == 'retry'
         uses: skipwise/skipwise/retry@v1
+        with:
+          run: ${{ inputs.run }}

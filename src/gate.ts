@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { isRecord } from "./config.ts"
-import { startFull } from "./full.ts"
+import { startFull, startRetry } from "./full.ts"
 import {
   type Adopted,
   adoptedChecks,
@@ -195,10 +195,12 @@ export function checkFailed(job: Record<string, unknown>): boolean {
 
 // The jobs of this run's latest attempt, and per job name the failed step of
 // the attempt before when this run is a re-run (empty when that can't be
-// read).
-async function readJobs(
-  env: Env
-): Promise<{ jobs: Record<string, unknown>[]; before: Map<string, string> }> {
+// read); retried: a check failed on the attempt before.
+async function readJobs(env: Env): Promise<{
+  jobs: Record<string, unknown>[]
+  before: Map<string, string>
+  retried: boolean
+}> {
   const run = Number(env.GITHUB_RUN_ID)
   const attempt = Number(env.GITHUB_RUN_ATTEMPT ?? 1)
   const signal = AbortSignal.timeout(TIMEOUT_MS)
@@ -211,21 +213,28 @@ async function readJobs(
     const step = failedStep(job)
     if (step !== undefined) before.set(String(job.name), step)
   }
-  return { jobs, before }
+  return { jobs, before, retried: earlier.some(checkFailed) }
 }
 
 // Whether a job the gate needs failed or was cancelled (bad: their ids),
 // named by the failed step when the jobs API can tell it. On a re-run, a job
 // that failed on the attempt before too "failed twice", and one that passes
 // now is named, so a flaky check is not hidden. The verdict comes from needs
-// alone, so a read error only leaves the names out.
-async function runFailed(env: Env, bad: string[], say: Say): Promise<boolean> {
+// alone, so a read error only leaves the names out. retry: a check failed
+// on this attempt (not only the gate) and on none before, as the retry
+// helper decides.
+async function runFailed(
+  env: Env,
+  bad: string[],
+  say: Say
+): Promise<{ red: boolean; retry: boolean }> {
   if (bad.length === 0 && Number(env.GITHUB_RUN_ATTEMPT ?? 1) <= 1) {
-    return false
+    return { red: false, retry: false }
   }
-  const { jobs, before } = await readJobs(env).catch(() => ({
+  const { jobs, before, retried } = await readJobs(env).catch(() => ({
     jobs: [],
     before: new Map<string, string>(),
+    retried: false,
   }))
   let named = false
   for (const job of jobs.filter((j) => j.status === "completed")) {
@@ -244,9 +253,9 @@ async function runFailed(env: Env, bad: string[], say: Say): Promise<boolean> {
       )
     }
   }
-  if (bad.length === 0) return false
+  if (bad.length === 0) return { red: false, retry: false }
   if (!named) say(`${bad.join(", ")} failed or was cancelled.`, true)
-  return true
+  return { red: true, retry: !retried && jobs.some(checkFailed) }
 }
 
 // The gate's verdict for this run. true (green) only on a full run where no
@@ -265,7 +274,11 @@ export async function gate(
   const itemsOk =
     needs.plan === undefined ||
     (await itemsRan(env, needs.plan, say, needs.bad.length === 0))
-  if (await runFailed(env, needs.bad, say)) return false
+  const failed = await runFailed(env, needs.bad, say)
+  if (failed.red) {
+    if (failed.retry && needs.plan?.retry === true) await startRetry(env, say)
+    return false
+  }
   const { plan } = needs
   if (plan === undefined) {
     say(
