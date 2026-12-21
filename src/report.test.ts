@@ -213,6 +213,7 @@ test("reasons that could name files or commit text are replaced", async () => {
     ["needed by c0", "needed by c0"],
     ["needed by build", "needed by another check"],
     ["not in the agent hint", "not in the agent hint"],
+    ["no folder matches its items", "no folder matches its items"],
     ["changed files missing or empty", "other"],
   ]
   const plan: PlanOutput = {

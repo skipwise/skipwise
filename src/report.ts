@@ -26,6 +26,7 @@ const KEPT_REASONS = new Set([
   "no matching files changed",
   "marked always",
   "final stage runs every check",
+  "no folder matches its items",
 ])
 
 // The planner's reasons can name files or echo commit text, so only fixed
