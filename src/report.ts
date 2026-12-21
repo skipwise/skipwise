@@ -2,13 +2,13 @@ import { readFileSync } from "node:fs"
 
 import { isRecord, OUTPUT_NAME } from "./config.ts"
 import { apiJobs, type ApiJob, checkJob } from "./check-jobs.ts"
-import { type Env, errorText, githubRequest } from "./github.ts"
+import { type Env, errorText } from "./github.ts"
 import { MAX_JOBS, MAX_NAME, readJobGraph } from "./job-graph.ts"
 import { type PlanOutput } from "./plan-output.ts"
+import { runJobs } from "./reuse.ts"
 
 const AUDIENCE = "skipwise.dev"
 const TIMEOUT_MS = 10_000
-const PAGE = 100
 
 // Labels, not URLs, in errors: the OIDC request URL carries a token.
 export async function call(
@@ -97,20 +97,14 @@ export function safePlan(plan: PlanOutput): {
 
 // Paged up to the job graph's limit.
 async function readJobs(env: Env, signal: AbortSignal): Promise<ApiJob[]> {
-  const run = `/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}/jobs`
-  const jobs: ApiJob[] = []
-  for (let page = 1; page <= MAX_JOBS / PAGE; page++) {
-    const response = await githubRequest(
-      env,
-      `${run}?per_page=${PAGE}&page=${page}`,
-      signal
-    )
-    const body: unknown = await response.json()
-    jobs.push(...apiJobs(body))
-    const listed = isRecord(body) && Array.isArray(body.jobs) ? body.jobs : []
-    if (listed.length < PAGE) break
-  }
-  return jobs
+  const jobs = await runJobs(
+    env,
+    Number(env.GITHUB_RUN_ID),
+    signal,
+    Number(env.GITHUB_RUN_ATTEMPT),
+    MAX_JOBS
+  )
+  return apiJobs({ jobs })
 }
 
 export async function oidcToken(

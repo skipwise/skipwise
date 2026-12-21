@@ -112,7 +112,9 @@ async function fakeApi(api: Api) {
     } else if (/\/runs\/\d+\/jobs/.test(url)) {
       const id = /\/runs\/(\d+)\/jobs/.exec(url)?.[1] ?? ""
       const jobs = id === "11" ? api.jobs : api.runJobs?.[id]
-      res.end(JSON.stringify({ jobs: jobs ?? [] }))
+      const page = Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? 1)
+      const listed = (jobs ?? []).slice((page - 1) * 100, page * 100)
+      res.end(JSON.stringify({ jobs: listed }))
     } else if (url.endsWith("/cancel")) {
       res.statusCode = 202
       res.end()
@@ -649,6 +651,44 @@ test("items: each one reuses its own newest result; a failed item reruns", async
   )
   const lines = outputs(result).split("\n")
   assert.equal(lines[0], `ui=${JSON.stringify(["comp/a", "comp/c"])}`)
+})
+
+test("items: a passed line in a job on the second page of 100 counts", async () => {
+  const items = { "comp/a/x": "1", "comp/b/x": "1" }
+  const r = repo({ first: items, next: { "comp/a/x": "2" } })
+  const config = { reusePassed: true, checks: { ui: { items: ["comp/*"] } } }
+  writeFileSync(join(r.clone, ".skipwise.json"), JSON.stringify(config))
+  const tested = JSON.stringify({
+    pr: 7,
+    merge: r.m0,
+    ran: ["ui", "ui comp/a", "ui comp/b"],
+  })
+  const filler = Array.from({ length: 99 }, (_, i) => ({
+    id: 200 + i,
+    name: `other ${i}`,
+    status: "completed",
+    conclusion: "success",
+  }))
+  const { passed, seen } = await passedWith(r, {
+    ...earlier(r),
+    jobs: [
+      { id: 101, name: "plan", status: "completed", conclusion: "success" },
+      ...filler,
+      { id: 102, name: "ui (comp/a comp/b)", status: "completed" },
+    ],
+    log: [
+      `2026-12-19T00:00:01Z Skipwise-Tested: ${tested}`,
+      `2026-12-19T00:00:02Z Skipwise-Item: ${JSON.stringify({ item: "comp/b", passed: true })}`,
+    ].join("\n"),
+  })
+  assert.deepEqual(passed, {
+    "ui comp/b": { commit: r.h0, files: ["comp/a/x"] },
+  })
+  assert.ok(
+    seen.some((u) =>
+      u.endsWith("/runs/11/jobs?filter=latest&per_page=100&page=2")
+    )
+  )
 })
 
 test("items: an item planned in an older run whose job still runs is adopted", async () => {

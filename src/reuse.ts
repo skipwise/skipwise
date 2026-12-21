@@ -10,6 +10,8 @@ import { itemStates } from "./item-results.ts"
 import { jobName, workflowPath } from "./job-graph.ts"
 import { itemKey } from "./planner.ts"
 
+const PAGE = 100
+
 // run: the older run where the check is still running; without it, it passed.
 type Passed = Record<string, { commit: string; files: string[]; run?: number }>
 
@@ -60,19 +62,29 @@ export async function prRuns(
   )
 }
 
-// The jobs of a run's latest attempt, or of the given attempt.
+// The jobs of a run's latest attempt, or of the given attempt, every page
+// of them, or the pages up to max jobs.
 export async function runJobs(
   env: Env,
   id: number,
   signal: AbortSignal,
-  attempt?: number
+  attempt?: number,
+  max = Infinity
 ): Promise<Record<string, unknown>[]> {
   const path =
     attempt === undefined
-      ? `/actions/runs/${id}/jobs?filter=latest&per_page=100`
-      : `/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`
-  const body: unknown = await (await githubRequest(env, path, signal)).json()
-  return records(isRecord(body) ? body.jobs : [])
+      ? `/actions/runs/${id}/jobs?filter=latest&per_page=${PAGE}`
+      : `/actions/runs/${id}/attempts/${attempt}/jobs?per_page=${PAGE}`
+  const jobs: Record<string, unknown>[] = []
+  for (let page = 1; jobs.length < max; page++) {
+    const response = await githubRequest(env, `${path}&page=${page}`, signal)
+    const body: unknown = await response.json()
+    const listed = records(isRecord(body) ? body.jobs : [])
+    jobs.push(...listed)
+    const total = isRecord(body) ? Number(body.total_count) : NaN
+    if (listed.length < PAGE || jobs.length >= total) break
+  }
+  return jobs
 }
 
 // The log line a later run reads; only pull request runs print it.

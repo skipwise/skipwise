@@ -94,7 +94,8 @@ function setup(
   return { cwd, env }
 }
 
-const JOBS = "/repos/acme/app/actions/runs/42/jobs?filter=latest&per_page=100"
+const JOBS =
+  "/repos/acme/app/actions/runs/42/jobs?filter=latest&per_page=100&page=1"
 
 const cancels = (seen: Seen[]) =>
   seen.filter(

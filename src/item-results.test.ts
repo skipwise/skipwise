@@ -92,7 +92,8 @@ test("verdicts: a fail in any job wins, a running job keeps missing items waitin
   ])
 })
 
-// A local GitHub API: this run's (10) and run 11's jobs, and every job's log.
+// A local GitHub API: this run's (10) and run 11's jobs, 100 a page, and
+// every job's log.
 async function fakeGitHub(
   own: unknown[],
   older: unknown[],
@@ -100,12 +101,13 @@ async function fakeGitHub(
 ) {
   const server = createServer((req, res) => {
     const url = req.url ?? ""
+    const page = Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? 1)
+    const jobs = (all: unknown[]) =>
+      JSON.stringify({ jobs: all.slice((page - 1) * 100, page * 100) })
     const log = /\/actions\/jobs\/(\d+)\/logs/.exec(url)?.[1]
     if (log !== undefined) res.end(logs[log] ?? "")
-    else if (url.includes("/runs/10/jobs"))
-      res.end(JSON.stringify({ jobs: own }))
-    else if (url.includes("/runs/11/jobs"))
-      res.end(JSON.stringify({ jobs: older }))
+    else if (url.includes("/runs/10/jobs")) res.end(jobs(own))
+    else if (url.includes("/runs/11/jobs")) res.end(jobs(older))
     else res.end("")
   }).listen(0)
   await new Promise((resolve) => server.once("listening", resolve))
@@ -213,4 +215,28 @@ test("an adopted item that failed in the older run turns the gate red, named", a
   )
   assert.equal(green, false)
   assert.ok(said.some((s) => s.startsWith("ui: c failed in run 11")))
+})
+
+test("the gate reads items from jobs past the first page of 100", async () => {
+  const filler = Array.from({ length: 100 }, (_, i) => ({
+    id: 1000 + i,
+    name: `other ${i}`,
+    status: "completed",
+    conclusion: "success",
+  }))
+  const { green, said } = await verdict(
+    [run("a"), run("b")],
+    "success",
+    [
+      ...filler,
+      { id: 1, name: "ui (a b)", status: "completed", conclusion: "success" },
+    ],
+    [],
+    { "1": stamp(itemLine("a", true)) + "\n" + stamp(itemLine("b", true)) }
+  )
+  assert.equal(green, true, said.join("\n"))
+  assert.equal(
+    said.some((s) => s.includes("planned but has no result")),
+    false
+  )
 })
