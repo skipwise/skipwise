@@ -2,8 +2,11 @@ name: Skipwise gate
 description: Green only after a full run whose checks all passed, waiting for any check that is still running in an older run of the pull request; reports the run to the dashboard.
 author: skipwise
 inputs:
+  needs-file:
+    description: "A file holding the gate job's needs as JSON, written from the expression toJSON(needs) by a step before this one: every job's result, and the plan job's plan output. A file, since as an input they can pass Linux's 128 KB limit on runs with thousands of items."
+    default: ""
   needs:
-    description: "The gate job's needs as JSON, the expression toJSON(needs): every job's result, and the plan job's plan output."
+    description: "The needs as JSON, the expression toJSON(needs), for workflows set up before needs-file; it fails on runs with thousands of items."
     default: ""
   endpoint:
     description: Where the run is reported, only with the id-token write permission; https on skipwise.dev or a subdomain (http only for localhost tests), else nothing is sent.

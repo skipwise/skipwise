@@ -60,6 +60,13 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
+      # The needs go through a file: as an input they can pass Linux's
+      # 128 KB limit on one value when a run has thousands of items.
+      - shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/needs.json" <<'SKIPWISE_NEEDS'
+          ${{ toJSON(needs) }}
+          SKIPWISE_NEEDS
       - uses: skipwise/skipwise/gate@v1
         with:
-          needs: ${{ toJSON(needs) }}
+          needs-file: ${{ runner.temp }}/needs.json

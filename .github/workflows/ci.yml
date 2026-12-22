@@ -160,9 +160,16 @@ jobs:
     permissions: { actions: read, contents: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The needs go through a file: as an input they can pass Linux's
+      # 128 KB limit on one value when a run has thousands of items.
+      - shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/needs.json" <<'SKIPWISE_NEEDS'
+          ${{ toJSON(needs) }}
+          SKIPWISE_NEEDS
       - uses: ./gate
         with:
-          needs: ${{ toJSON(needs) }}
+          needs-file: ${{ runner.temp }}/needs.json
 
   advisories:
     name: Weekly advisory sweep

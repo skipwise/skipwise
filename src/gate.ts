@@ -1,4 +1,4 @@
-import { appendFileSync } from "node:fs"
+import { appendFileSync, readFileSync } from "node:fs"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { isRecord } from "./config.ts"
@@ -12,7 +12,7 @@ import {
   RECHECKS,
 } from "./gate-items.ts"
 import { type Env, errorText } from "./github.ts"
-import { type PlanOutput, readPlan } from "./plan-output.ts"
+import { type Needs, readNeeds } from "./gate-needs.ts"
 import { report } from "./report.ts"
 import { result, runJobs } from "./reuse.ts"
 
@@ -21,41 +21,8 @@ const RECHECK_MS = 10_000
 const TIMEOUT_MS = 10_000
 const MAX_MISSES = 3
 
-// What the gate job's `needs` say: the jobs that failed or were cancelled,
-// each job's result by id, and the plan from the one whose `plan` output is
-// a Skipwise plan.
-export type Needs = {
-  bad: string[]
-  results: Map<string, unknown>
-  plan: PlanOutput | undefined
-}
-
 // One line for the log and the job summary; error lines turn the gate red.
 type Say = (text: string, error?: boolean) => void
-
-// The needs input, `${{ toJSON(needs) }}`; undefined when it is not that.
-export function readNeeds(text: string): Needs | undefined {
-  let needs: unknown
-  try {
-    needs = JSON.parse(text)
-  } catch {
-    return undefined
-  }
-  if (!isRecord(needs)) return undefined
-  const bad: string[] = []
-  const results = new Map<string, unknown>()
-  let plan: PlanOutput | undefined
-  for (const [id, need] of Object.entries(needs)) {
-    if (!isRecord(need)) return undefined
-    results.set(id, need.result)
-    if (need.result === "failure" || need.result === "cancelled") bad.push(id)
-    const output = isRecord(need.outputs) ? need.outputs.plan : undefined
-    if (plan === undefined && typeof output === "string") {
-      plan = readPlan(output)
-    }
-  }
-  return { bad, results, plan }
-}
 
 // Every check the plan ran here (not adopted) needs a result in this run: a
 // job it needs with the check's id that did not skip, else a job or step
@@ -284,7 +251,10 @@ export async function gate(
   recheckMs = RECHECK_MS
 ): Promise<boolean> {
   if (needs === undefined) {
-    say("The gate step needs the input `needs: ${{ toJSON(needs) }}`.", true)
+    say(
+      "The gate step needs the input `needs-file`, a file holding `${{ toJSON(needs) }}`.",
+      true
+    )
     return false
   }
   const itemsOk =
@@ -334,7 +304,12 @@ async function main(): Promise<void> {
   const env = process.env
   const summary = env.GITHUB_STEP_SUMMARY
   if (summary) appendFileSync(summary, "### Skipwise gate\n\n")
-  const needs = readNeeds(env.INPUT_NEEDS ?? "")
+  // needs-file: the needs as a file, as an input they can pass Linux's
+  // 128 KB limit on one environment value when a run has thousands of items.
+  const file = env["INPUT_NEEDS-FILE"]
+  const needs = readNeeds(
+    file ? readFileSync(file, "utf8") : (env.INPUT_NEEDS ?? "")
+  )
   const green = await gate(env, needs, (text, error = false) => {
     console.log(error ? `::error::${text}` : text)
     if (summary) appendFileSync(summary, `${text}\n\n`)
