@@ -6,7 +6,7 @@ import { type PlanOutput } from "./plan-output.ts"
 import { result, runJobs } from "./reuse.ts"
 
 const TIMEOUT_MS = 10_000
-const RECHECKS = 3
+export const RECHECKS = 3
 
 // One line for the log and the job summary; error lines turn the gate red.
 type Say = (text: string, error?: boolean) => void

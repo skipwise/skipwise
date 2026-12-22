@@ -9,6 +9,7 @@ import {
   adoptedOutcome,
   itemsRan,
   type Outcome,
+  RECHECKS,
 } from "./gate-items.ts"
 import { type Env, errorText } from "./github.ts"
 import { type PlanOutput, readPlan } from "./plan-output.ts"
@@ -108,7 +109,8 @@ async function waitAdopted(
   env: Env,
   adopted: Adopted[],
   say: Say,
-  pollMs: number
+  pollMs: number,
+  recheckMs: number
 ): Promise<boolean> {
   const label = (a: Adopted) =>
     a.items === undefined ? a.name : `${a.name}: ${a.items.join(", ")}`
@@ -118,6 +120,7 @@ async function waitAdopted(
   for (const run of new Set(adopted.map((a) => a.run))) {
     const group = adopted.filter((a) => a.run === run)
     let misses = 0
+    let rechecks = 0
     for (;;) {
       let outcomes: { name: string; is: Outcome }[]
       try {
@@ -139,6 +142,17 @@ async function waitAdopted(
           true
         )
         return false
+      }
+      // An item's log shows up a few seconds after its job ends, so a missing
+      // item is read again, RECHECKS times recheckMs apart, before it counts.
+      const late = outcomes.some(
+        (o, i) => o.is === "none" && group[i]?.items !== undefined
+      )
+      const failed = outcomes.some((o) => o.is === "failed")
+      if (late && !failed && rechecks < RECHECKS) {
+        rechecks += 1
+        await sleep(recheckMs)
+        continue
       }
       const bad = outcomes.find((o) => o.is === "failed" || o.is === "none")
       if (bad !== undefined) {
@@ -295,7 +309,7 @@ export async function gate(
   const names = planned.map((c) => c.name)
   if (!(await plannedRan(env, needs, names, say)) || !itemsOk) return false
   const adopted = adoptedChecks(plan)
-  if (!(await waitAdopted(env, adopted, say, pollMs))) return false
+  if (!(await waitAdopted(env, adopted, say, pollMs, recheckMs))) return false
   if (plan.full) {
     await startFull(env, say)
     return false
