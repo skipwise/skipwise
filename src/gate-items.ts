@@ -1,9 +1,12 @@
+import { setTimeout as sleep } from "node:timers/promises"
+
 import { githubRequest, type Env, errorText } from "./github.ts"
 import { type ItemState, itemStates } from "./item-results.ts"
 import { type PlanOutput } from "./plan-output.ts"
 import { result, runJobs } from "./reuse.ts"
 
 const TIMEOUT_MS = 10_000
+export const RECHECKS = 3
 
 // One line for the log and the job summary; error lines turn the gate red.
 type Say = (text: string, error?: boolean) => void
@@ -58,7 +61,8 @@ export async function itemsRan(
   env: Env,
   plan: PlanOutput,
   say: Say,
-  nameMissing: boolean
+  nameMissing: boolean,
+  waitMs: number
 ): Promise<boolean> {
   const expected = new Map(
     plan.checks.flatMap(({ name, decision, items }) =>
@@ -68,17 +72,25 @@ export async function itemsRan(
     )
   )
   if (expected.size === 0) return true
-  const signal = AbortSignal.timeout(TIMEOUT_MS)
-  let states: ItemState[]
-  try {
-    const jobs = await runJobs(env, Number(env.GITHUB_RUN_ID), signal)
-    const get = (path: string) => githubRequest(env, path, signal)
-    states = await itemStates(get, jobs, expected)
-  } catch (error) {
-    say(
-      `Could not read this run's item results (${errorText(error)}); give the gate job \`actions: read\`.`
-    )
-    return true
+  let states: ItemState[] = []
+  // A job's log shows up a few seconds after the job ends, so missing items
+  // are read again, RECHECKS times waitMs apart, before they count as missing.
+  for (let read = 0; read <= RECHECKS; read++) {
+    if (read > 0) await sleep(waitMs)
+    const signal = AbortSignal.timeout(TIMEOUT_MS)
+    try {
+      const jobs = await runJobs(env, Number(env.GITHUB_RUN_ID), signal)
+      const get = (path: string) => githubRequest(env, path, signal)
+      states = await itemStates(get, jobs, expected)
+    } catch (error) {
+      if (read > 0) break
+      say(
+        `Could not read this run's item results (${errorText(error)}); give the gate job \`actions: read\`.`
+      )
+      return true
+    }
+    const is = (state: ItemState["is"]) => states.some((s) => s.is === state)
+    if (!nameMissing || is("failed") || !is("missing")) break
   }
   const bad = states.filter((s) => s.is !== "passed")
   const named = nameMissing ? bad : bad.filter((s) => s.is === "failed")

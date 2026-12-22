@@ -155,7 +155,7 @@ async function verdict(
         ui: { result: uiResult, outputs: {} },
       })
     )
-    const green = await gate(fake.env, needs, (t) => said.push(t), 1)
+    const green = await gate(fake.env, needs, (t) => said.push(t), 1, 1)
     return { green, said }
   } finally {
     fake.close()
@@ -239,4 +239,42 @@ test("the gate reads items from jobs past the first page of 100", async () => {
     said.some((s) => s.includes("planned but has no result")),
     false
   )
+})
+
+test("the gate reads a job's log again when it is not there yet just after the job ends", async () => {
+  let reads = 0
+  const lines = stamp(itemLine("a", true)) + "\n" + stamp(itemLine("b", true))
+  const { green, said } = await verdict(
+    [run("a"), run("b")],
+    "success",
+    [{ id: 1, name: "ui (a b)", status: "completed", conclusion: "success" }],
+    [],
+    {
+      get "1"() {
+        reads += 1
+        return reads === 1 ? "" : lines
+      },
+    }
+  )
+  assert.equal(green, true, said.join("\n"))
+  assert.equal(reads, 2)
+})
+
+test("the gate reads an adopted item's log again when the older run's job just ended", async () => {
+  let reads = 0
+  const adopted = { ...run("b"), decision: "skip", adopt: 11 }
+  const { green, said } = await verdict(
+    [adopted],
+    "skipped",
+    [],
+    [{ id: 5, name: "ui (b)", status: "completed", conclusion: "success" }],
+    {
+      get "5"() {
+        reads += 1
+        return reads === 1 ? "" : stamp(itemLine("b", true))
+      },
+    }
+  )
+  assert.equal(green, true, said.join("\n"))
+  assert.equal(reads, 2)
 })
