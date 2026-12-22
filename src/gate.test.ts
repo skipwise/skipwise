@@ -1,11 +1,13 @@
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 
-import { gate, readNeeds } from "./gate.ts"
+import { gate } from "./gate.ts"
+import { readNeeds } from "./gate-needs.ts"
 import { cancelRuns } from "./supersede.ts"
 
 // A local server plays the GitHub API: this run's (10) jobs answer from own,
@@ -336,7 +338,7 @@ test("no needs, no plan, a malformed plan or a run unreadable three times in a r
   const said: string[] = []
   assert.equal(await gate({}, undefined, (text) => said.push(text)), false)
   assert.deepEqual(said, [
-    "The gate step needs the input `needs: ${{ toJSON(needs) }}`.",
+    "The gate step needs the input `needs-file`, a file holding `${{ toJSON(needs) }}`.",
   ])
   const unread = await verdict([], plan("final", 11), 403)
   assert.equal(unread.seen.filter((u) => u.includes("/runs/11/")).length, 3)
@@ -526,4 +528,62 @@ test("a fork's pull request starts no retry and says so", async () => {
     "Not retried: this pull request is from a fork.",
     false,
   ])
+})
+
+// Linux takes at most 128 KB for one environment value, and the runner hands
+// each input to the gate as one (INPUT_<NAME>).
+const ENV_LIMIT = 128 * 1024
+
+test("the example gate job keeps its inputs far under Linux's limit with 10000 items", () => {
+  const items = Array.from({ length: 10_000 }, (_, i) => ({
+    name: `components/icons/icon-${i}`,
+    decision: "run",
+    reason: `components/icons/icon-${i}/icon.tsx changed`,
+  }))
+  const plan = {
+    stage: "final",
+    hint: [],
+    checks: [{ ...items[0], name: "e2e", items }],
+  }
+  const groups = [items.map((i) => i.name).join(" ")]
+  // GitHub's toJSON(needs) is indented by 2.
+  const needs = JSON.stringify(
+    {
+      plan: {
+        result: "success",
+        outputs: { plan: JSON.stringify(plan), e2e: JSON.stringify(groups) },
+      },
+      e2e: { result: "success", outputs: {} },
+    },
+    null,
+    2
+  )
+  const workflow = readFileSync("examples/workflow.yml", "utf8")
+  const job = workflow.slice(workflow.indexOf("\n  gate:"))
+  const fill = (text: string, temp: string) =>
+    text
+      .replaceAll("${{ toJSON(needs) }}", needs)
+      .replaceAll("${{ runner.temp }}", temp)
+  const temp = mkdtempSync(join(tmpdir(), "skipwise-gate-"))
+  // The step before the gate, run as the runner does: from a script file.
+  const script = /run: \|\n((?: {10}.*\n)+)/.exec(job)?.[1] ?? ""
+  const file = join(temp, "step.sh")
+  writeFileSync(file, fill(script.replaceAll(/^ {10}/gm, ""), temp))
+  execFileSync("bash", ["-e", file], {
+    env: { ...process.env, RUNNER_TEMP: temp },
+  })
+  const inputs =
+    /uses: skipwise\/skipwise\/gate@v1\n {8}with:\n((?: {10}.*\n)+)/
+      .exec(job)?.[1]
+      ?.trim()
+      .split("\n")
+      .map((line) => line.trim().split(": "))
+  assert.notEqual(inputs, undefined)
+  for (const [name = "", value = ""] of inputs ?? []) {
+    const entry = `INPUT_${name.toUpperCase()}=${fill(value, temp)}`
+    assert.ok(entry.length < ENV_LIMIT / 100, `${name}: ${entry.length} bytes`)
+  }
+  const path = inputs?.find(([name]) => name === "needs-file")?.[1] ?? ""
+  const read = readNeeds(readFileSync(fill(path, temp), "utf8"))
+  assert.equal(read?.plan?.checks[0]?.items?.length, 10_000)
 })

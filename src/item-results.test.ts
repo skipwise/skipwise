@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { test } from "node:test"
 
-import { gate, readNeeds } from "./gate.ts"
+import { gate } from "./gate.ts"
+import { readNeeds } from "./gate-needs.ts"
 import { itemLine, itemStates, readItemLines } from "./item-results.ts"
 import { runGroup, runItems } from "./item-step.ts"
 

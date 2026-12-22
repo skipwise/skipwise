@@ -20,8 +20,11 @@ Status: early (v1).
    the job's `outputs:`. Each check job has `needs: plan` and
    `if: needs.plan.outputs.<check>` (or holds
    [several checks as steps](#several-checks-in-one-job)).
-3. **Add a `gate` job** with `needs:` on every job, `if: always()` and one
-   step, `skipwise/skipwise/gate@v1` with `needs: ${{ toJSON(needs) }}`. It
+3. **Add a `gate` job** with `needs:` on every job, `if: always()` and two
+   steps: one that writes `${{ toJSON(needs) }}` to a file, then
+   `skipwise/skipwise/gate@v1` with `needs-file:` naming it (a file, since
+   as an input the needs can pass Linux's 128 KB limit on one value when a
+   run has thousands of items). It
    turns red if any job it needs failed or was cancelled (naming the failed
    step), if a check the plan ran was skipped or has no result, or if the
    run was quick; green otherwise. It works the same on
@@ -759,7 +762,7 @@ Node 22.18+ runs the TypeScript files directly; there is no build step.
 | `src/`           | The planner (`config.ts`, `planner.ts`) and the action (`action.ts`, `event.ts`, `git.ts`, `github.ts`, `reuse.ts`, `supersede.ts`, `plan-output.ts`, `report.ts`, `live-plan.ts`, `job-graph.ts`, `check-jobs.ts`, `vars.ts`, `items.ts`, `summary.ts`) |
 | `action.yml`     | The GitHub Action                                                                                                                                                                                                                                        |
 | `stop/`          | The optional stop step (`stop/action.yml`, runs `src/stop.ts`)                                                                                                                                                                                           |
-| `gate/`          | The gate step and dashboard report (`gate/action.yml`, runs `src/gate.ts`)                                                                                                                                                                               |
+| `gate/`          | The gate step and dashboard report (`gate/action.yml`, runs `src/gate.ts`; `src/gate-needs.ts` reads its needs)                                                                                                                                          |
 | `items/`         | The items step (`items/action.yml`, runs `src/item-step.ts`; `src/item-results.ts` reads its lines, `src/gate-items.ts` checks them in the gate)                                                                                                         |
 | `full/`          | The `+full` helper step (`full/action.yml`, runs `src/full.ts`)                                                                                                                                                                                          |
 | `retry/`         | The retry-once helper step (`retry/action.yml`, runs `src/retry.ts`)                                                                                                                                                                                     |
