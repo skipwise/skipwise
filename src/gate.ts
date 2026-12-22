@@ -16,6 +16,7 @@ import { report } from "./report.ts"
 import { result, runJobs } from "./reuse.ts"
 
 const POLL_MS = 30_000
+const RECHECK_MS = 10_000
 const TIMEOUT_MS = 10_000
 const MAX_MISSES = 3
 
@@ -265,7 +266,8 @@ export async function gate(
   env: Env,
   needs: Needs | undefined,
   say: Say,
-  pollMs = POLL_MS
+  pollMs = POLL_MS,
+  recheckMs = RECHECK_MS
 ): Promise<boolean> {
   if (needs === undefined) {
     say("The gate step needs the input `needs: ${{ toJSON(needs) }}`.", true)
@@ -273,7 +275,7 @@ export async function gate(
   }
   const itemsOk =
     needs.plan === undefined ||
-    (await itemsRan(env, needs.plan, say, needs.bad.length === 0))
+    (await itemsRan(env, needs.plan, say, needs.bad.length === 0, recheckMs))
   const failed = await runFailed(env, needs.bad, say)
   if (failed.red) {
     if (failed.retry && needs.plan?.retry === true) await startRetry(env, say)
