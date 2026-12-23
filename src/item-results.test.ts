@@ -93,6 +93,37 @@ test("verdicts: a fail in any job wins, a running job keeps missing items waitin
   ])
 })
 
+test("logs: a few downloads at a time, a failed one is asked again, one never given is unread", async () => {
+  const jobs = Array.from({ length: 160 }, (_, i) => ({
+    id: i,
+    name: `ui (${i})`,
+    status: "completed",
+  }))
+  const items = jobs.map((j) => String(j.id))
+  let open = 0
+  let most = 0
+  const asked = new Map<string, number>()
+  const get = async (path: string) => {
+    const id = /jobs\/(\d+)\/logs/.exec(path)?.[1] ?? ""
+    open += 1
+    most = Math.max(most, open)
+    await new Promise((resolve) => setImmediate(resolve))
+    open -= 1
+    const tries = (asked.get(id) ?? 0) + 1
+    asked.set(id, tries)
+    if (id === "159" || (Number(id) % 3 === 0 && tries < 3)) {
+      throw new Error("502")
+    }
+    return new Response(stamp(itemLine(id, true)))
+  }
+  const states = await itemStates(get, jobs, new Map([["ui", items]]), 1)
+  assert.ok(most <= 8, `${most} downloads at once`)
+  assert.deepEqual(
+    states.filter((s) => s.is !== "passed").map((s) => [s.item, s.is]),
+    [["159", "unread"]]
+  )
+})
+
 // A local GitHub API: this run's (10) and run 11's jobs, 100 a page, and
 // every job's log.
 async function fakeGitHub(

@@ -34,6 +34,8 @@ export async function adoptedOutcome(
   const failed = first("failed")
   if (failed !== undefined) return { name: label(failed), is: "failed" }
   if (first("running") !== undefined) return { name, is: "running" }
+  const unread = first("unread")
+  if (unread !== undefined) throw new Error(`no log for ${label(unread)}`)
   const missing = first("missing")
   if (missing !== undefined) return { name: label(missing), is: "none" }
   return { name, is: "success" }
@@ -80,7 +82,8 @@ export async function itemsRan(
     const signal = AbortSignal.timeout(TIMEOUT_MS)
     try {
       const jobs = await runJobs(env, Number(env.GITHUB_RUN_ID), signal)
-      const get = (path: string) => githubRequest(env, path, signal)
+      const get = (path: string) =>
+        githubRequest(env, path, AbortSignal.timeout(TIMEOUT_MS))
       states = await itemStates(get, jobs, expected)
     } catch (error) {
       if (read > 0) break
@@ -90,11 +93,18 @@ export async function itemsRan(
       return true
     }
     const is = (state: ItemState["is"]) => states.some((s) => s.is === state)
-    if (!nameMissing || is("failed") || !is("missing")) break
+    if (!nameMissing || is("failed") || !(is("missing") || is("unread"))) break
   }
   const bad = states.filter((s) => s.is !== "passed")
   const named = nameMissing ? bad : bad.filter((s) => s.is === "failed")
-  for (const state of named) {
+  const unread = named.filter((s) => s.is === "unread")
+  if (unread.length > 0) {
+    say(
+      `GitHub did not give the logs that hold the results of ${unread.length} item(s) (${unread.slice(0, 3).map(label).join(", ")}${unread.length > 3 ? ", …" : ""}). Re-run this job to read them again.`,
+      true
+    )
+  }
+  for (const state of named.filter((s) => s.is !== "unread")) {
     say(
       state.is === "failed"
         ? `${label(state)} failed.`
