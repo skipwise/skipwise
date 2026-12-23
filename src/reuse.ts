@@ -261,9 +261,12 @@ async function search(
         }),
       ])
     )
-    for (const state of await itemStates(get, jobs, wanted)) {
+    const getLog = (path: string) =>
+      githubRequest(env, path, AbortSignal.timeout(TIMEOUT_MS))
+    for (const state of await itemStates(getLog, jobs, wanted)) {
       const key = itemKey(state.check, state.item)
-      if (state.is === "failed") pending.delete(key)
+      // One whose result can't be read may have failed: it runs again.
+      if (state.is === "failed" || state.is === "unread") pending.delete(key)
       if (state.is === "passed") green.push(key)
       if (state.is === "running" && older(run)) {
         running.add(key)
