@@ -89,6 +89,8 @@ type Api = {
   jobs?: unknown[]
   log?: string
   status?: number
+  // How many of the first requests get no answer.
+  hang?: number
   // Jobs of runs other than 11, by run id.
   runJobs?: Record<string, unknown[]>
   // This run's (12) attempt 1, and its jobs.
@@ -101,6 +103,7 @@ async function fakeApi(api: Api) {
   const server = createServer((req, res) => {
     const url = req.url ?? ""
     seen.push(url)
+    if (seen.length <= (api.hang ?? 0)) return
     res.statusCode = api.status ?? 200
     if (url.includes("/workflows/ci.yml/runs")) {
       res.end(JSON.stringify({ workflow_runs: api.runs }))
@@ -127,7 +130,14 @@ async function fakeApi(api: Api) {
   const address = server.address()
   const port =
     typeof address === "object" && address !== null ? address.port : 0
-  return { seen, url: `http://127.0.0.1:${port}`, close: () => server.close() }
+  return {
+    seen,
+    url: `http://127.0.0.1:${port}`,
+    close: () => {
+      server.close()
+      server.closeAllConnections()
+    },
+  }
 }
 
 function env(r: ReturnType<typeof repo>, apiUrl: string) {
@@ -177,14 +187,16 @@ function earlier(r: ReturnType<typeof repo>, tested = {}): Api {
 async function passedWith(
   r: ReturnType<typeof repo>,
   api: Api,
-  extra: Record<string, string> = {}
+  extra: Record<string, string> = {},
+  triesMs?: number[]
 ) {
   const fake = await fakeApi(api)
   try {
     const run = readRun({ ...env(r, fake.url), ...extra }, r.clone)
     const found = await findPassed(
       run,
-      listItems(r.clone, run.config.ok ? run.config.checks : [])
+      listItems(r.clone, run.config.ok ? run.config.checks : []),
+      triesMs
     )
     return { passed: found?.passed, open: found?.open, seen: fake.seen }
   } finally {
@@ -373,6 +385,22 @@ test("checks run as steps of one job are reused one by one", async () => {
   })
   assert.deepEqual(going.passed?.docs?.run, 11)
   assert.equal(going.passed?.test?.run, undefined)
+})
+
+test("a lookup GitHub does not answer in time is tried once more", async () => {
+  const r = repo()
+  const tries = [200, 5_000]
+  const slow = await passedWith(r, { ...earlier(r), hang: 1 }, {}, tries)
+  assert.deepEqual(Object.keys(slow.passed ?? {}), ["test", "docs"])
+  const dead = await passedWith(
+    r,
+    { ...earlier(r), hang: Infinity },
+    {},
+    [100, 100]
+  )
+  assert.equal(dead.passed, undefined)
+  const refused = await passedWith(r, { status: 403 }, {}, tries)
+  assert.ok(refused.seen.length <= 2)
 })
 
 test("API errors, other events and reusePassed off read nothing", async () => {

@@ -31,7 +31,9 @@ const TESTED = "Skipwise-Tested: "
 const TESTED_LINE = /^\S+ Skipwise-Tested: (.*)$/
 const MAX_RUNS = 10
 const MAX_COMMITS = 100
-const TIMEOUT_MS = 10_000
+// Each try reads everything again under its own limit; a slow GitHub answer
+// must not make every check that passed run again.
+const TRIES_MS = [10_000, 30_000]
 
 export function readPr(event: unknown): Pr | undefined {
   const pr = isRecord(event) ? event.pull_request : undefined
@@ -179,7 +181,8 @@ function planJobName({ env, cwd }: Run): string {
 async function search(
   run: Run,
   checks: string[],
-  lists: Map<string, string[]>
+  lists: Map<string, string[]>,
+  timeoutMs: number
 ): Promise<Earlier> {
   const { env, cwd } = run
   const pr = readPr(run.event)
@@ -189,7 +192,7 @@ async function search(
   }
   const planName = planJobName(run)
   const current = { sha, base: parents(cwd, sha)[0] }
-  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const signal = AbortSignal.timeout(timeoutMs)
   const get = (path: string) => githubRequest(env, path, signal)
   // A re-run (such as the full run "+full" starts) also reuses what its
   // previous attempt passed, as the newest candidate.
@@ -262,7 +265,7 @@ async function search(
       ])
     )
     const getLog = (path: string) =>
-      githubRequest(env, path, AbortSignal.timeout(TIMEOUT_MS))
+      githubRequest(env, path, AbortSignal.timeout(timeoutMs))
     for (const state of await itemStates(getLog, jobs, wanted)) {
       const key = itemKey(state.check, state.item)
       // One whose result can't be read may have failed: it runs again.
@@ -299,20 +302,23 @@ async function search(
 // lists: each item check's items (listItems).
 export async function findPassed(
   run: Run,
-  lists: Map<string, string[]>
+  lists: Map<string, string[]>,
+  triesMs = TRIES_MS
 ): Promise<Earlier | undefined> {
   const { config } = run
   if (run.env.GITHUB_EVENT_NAME !== "pull_request") return undefined
   if (!config.ok || !config.reusePassed) return undefined
-  try {
-    const plain = config.checks.filter((c) => c.items.length === 0)
-    return await search(
-      run,
-      plain.map((c) => c.name),
-      lists
-    )
-  } catch (error) {
-    console.log(`Skipwise reuses no earlier passes: ${errorText(error)}`)
-    return undefined
+  const plain = config.checks.filter((c) => c.items.length === 0)
+  const names = plain.map((c) => c.name)
+  for (const [i, timeoutMs] of triesMs.entries()) {
+    try {
+      return await search(run, names, lists, timeoutMs)
+    } catch (error) {
+      const slow = error instanceof Error && error.name === "TimeoutError"
+      if (slow && i < triesMs.length - 1) continue
+      console.log(`Skipwise reuses no earlier passes: ${errorText(error)}`)
+      return undefined
+    }
   }
+  return undefined
 }
